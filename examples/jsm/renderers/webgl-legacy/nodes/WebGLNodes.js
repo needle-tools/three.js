@@ -7,7 +7,8 @@ Material.prototype.onBuild = function ( object, parameters, renderer ) {
 
 	const material = this;
 
-	if ( material.isNodeMaterial === true ) {
+	// An installed handler has already built this material's shaders.
+	if ( material.isNodeMaterial === true && ! renderer.getNodesHandler?.() ) {
 
 		let newBuilder;
 		try {
@@ -34,7 +35,7 @@ Material.prototype.onBeforeRender = function ( renderer, scene, camera, geometry
 	// if ( this.isNodeMaterial )
 	//	console.log( 'Material.prototype.onBeforeRender', this, nodeBuilder );
 
-	if ( nodeBuilder !== undefined ) {
+	if ( nodeBuilder !== undefined && ! renderer.getNodesHandler?.() ) {
 
 		nodeFrame.material = this;
 		nodeFrame.camera = camera;

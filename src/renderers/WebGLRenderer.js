@@ -1081,6 +1081,17 @@ class WebGLRenderer {
 		};
 
 		/**
+		 * Returns the node handler installed on this renderer.
+		 *
+		 * @return {?WebGLNodesHandler} The active handler, or null if none was installed.
+		 */
+		this.getNodesHandler = function () {
+
+			return _nodesHandler;
+
+		};
+
+		/**
 		 * Frees the GPU-related resources allocated by this instance. Call this
 		 * method whenever this instance is no longer used in your app.
 		 */
