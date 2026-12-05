@@ -1154,17 +1154,15 @@ class SSRNode extends TempNode {
 							// this distance represents the depth of the intersection point between the reflected ray and the scene.
 							const distance = pointPlaneDistance( vP, viewPosition, viewNormal ).toVar();
 
-							// Distance exceeding limit: The reflection is potentially too far away and
-							// might not contribute significantly to the final color
-							If( distance.greaterThan( this.maxDistance ), () => {
+							// Keep one exit for a candidate hit. Nested breaks miscompile on some WebGL drivers.
+							foundHit.assign( distance.lessThanEqual( this.maxDistance ) );
 
-								Break();
+						} else {
 
-							} );
+							foundHit.assign( true );
 
 						}
 
-						foundHit.assign( true );
 						hitUvS.assign( uvS );
 						hitD.assign( d );
 
