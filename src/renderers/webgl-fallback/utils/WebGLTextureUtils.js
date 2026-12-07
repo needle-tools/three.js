@@ -649,7 +649,13 @@ class WebGLTextureUtils {
 
 		} else if ( texture.isHTMLTexture ) {
 
-			if ( typeof gl.texElementImage2D === 'function' ) {
+			if ( ! texture._hasPaint ) return;
+
+			if ( typeof gl.texElementSubImage2D === 'function' ) {
+
+				gl.texElementSubImage2D( gl.TEXTURE_2D, 0, 0, 0, options.image );
+
+			} else if ( typeof gl.texElementImage2D === 'function' ) {
 
 				if ( gl.texElementImage2D.length === 3 ) {
 
@@ -664,6 +670,10 @@ class WebGLTextureUtils {
 					gl.texElementImage2D( gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, options.image );
 
 				}
+
+			} else {
+
+				throw new Error( 'HTMLTexture requires WebGL element upload support.' );
 
 			}
 

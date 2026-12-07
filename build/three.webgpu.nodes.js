@@ -35156,12 +35156,6 @@ class Textures extends DataMap {
 		 */
 		this.info = info;
 
-		/**
-		 * A set of HTMLTextures that need paint updates.
-		 *
-		 * @type {Set<HTMLTexture>}
-		 */
-		this._htmlTextures = new Set();
 
 	}
 
@@ -35347,55 +35341,28 @@ class Textures extends DataMap {
 
 		if ( texture.isHTMLTexture && texture.image ) {
 
-			const canvas = this.renderer.domElement;
-
-			if ( 'requestPaint' in canvas ) {
-
-				if ( ! canvas.hasAttribute( 'layoutsubtree' ) ) {
-
-					canvas.setAttribute( 'layoutsubtree', 'true' );
-
-				}
-
-				if ( texture.image.parentNode !== canvas ) {
-
-					canvas.appendChild( texture.image );
-
-				}
-
-				// Set up shared paint callback for all HTMLTextures.
-
-				if ( this._htmlTextures.size === 0 ) {
-
-					const htmlTextures = this._htmlTextures;
-
-					canvas.onpaint = ( event ) => {
-
-						const changed = event && event.changedElements;
-
-						for ( const t of htmlTextures ) {
-
-							if ( ! changed || changed.includes( t.image ) ) {
-
-								t.needsUpdate = true;
-
-							}
-
-						}
-
-					};
-
-				}
-
-				this._htmlTextures.add( texture );
-
-			}
+			texture._attach( this.renderer.domElement );
 
 		}
 
 		//
 
 		const { width, height, depth } = this.getSize( texture );
+
+		if ( texture.isHTMLTexture ) {
+
+			if ( textureData.initialized && ( textureData.width !== width || textureData.height !== height ) ) {
+
+				// The backend storage is immutable. Rebind the new allocation through generation below.
+				backend.destroyTexture( texture );
+				textureData.isDefaultTexture = undefined;
+
+			}
+
+			textureData.width = width;
+			textureData.height = height;
+
+		}
 
 		options.width = width;
 		options.height = height;
@@ -35565,8 +35532,8 @@ class Textures extends DataMap {
 
 			if ( texture.isHTMLTexture ) {
 
-				target.width = image.offsetWidth || 1;
-				target.height = image.offsetHeight || 1;
+				target.width = texture._width || 1;
+				target.height = texture._height || 1;
 				target.depth = 1;
 
 			} else if ( ( typeof HTMLVideoElement !== 'undefined' ) && ( image instanceof HTMLVideoElement ) ) {
@@ -35749,7 +35716,6 @@ class Textures extends DataMap {
 
 			}
 
-			this._htmlTextures.delete( texture );
 
 			this.delete( texture );
 
@@ -73093,55 +73059,38 @@ class WebGLTextureUtils {
 
 				const mipmap = mipmaps[ i ];
 
-				if ( texture.isCompressedArrayTexture ) {
+				if ( glFormat === null ) {
 
-					if ( texture.format !== gl.RGBA ) {
+					warn( 'WebGLBackend: Unsupported compressed texture format' );
 
-						if ( glFormat !== null ) {
+				} else if ( texture.isCompressedArrayTexture ) {
 
-							if ( texture.layerUpdates.size > 0 ) {
+					if ( texture.layerUpdates.size > 0 ) {
 
-								const layerByteLength = getByteLength( mipmap.width, mipmap.height, texture.format, texture.type );
+						const layerByteLength = getByteLength( mipmap.width, mipmap.height, texture.format, texture.type );
+						const elements = layerByteLength / mipmap.data.BYTES_PER_ELEMENT;
 
-								for ( const layerIndex of texture.layerUpdates ) {
+						for ( const layer of texture.layerUpdates ) {
 
-									const layerData = mipmap.data.subarray(
-										layerIndex * layerByteLength / mipmap.data.BYTES_PER_ELEMENT,
-										( layerIndex + 1 ) * layerByteLength / mipmap.data.BYTES_PER_ELEMENT
-									);
-									gl.compressedTexSubImage3D( gl.TEXTURE_2D_ARRAY, i, 0, 0, layerIndex, mipmap.width, mipmap.height, 1, glFormat, layerData );
-
-								}
-
-							} else {
-
-								gl.compressedTexSubImage3D( gl.TEXTURE_2D_ARRAY, i, 0, 0, 0, mipmap.width, mipmap.height, image.depth, glFormat, mipmap.data );
-
-							}
-
-						} else {
-
-							warn( 'WebGLBackend: Attempt to load unsupported compressed texture format in .uploadTexture()' );
+							const data = mipmap.data.subarray( layer * elements, ( layer + 1 ) * elements );
+							uploadArrayMip( gl, i, layer, mipmap.width, mipmap.height, 1, glFormat, glType, data );
 
 						}
 
 					} else {
 
-						gl.texSubImage3D( gl.TEXTURE_2D_ARRAY, i, 0, 0, 0, mipmap.width, mipmap.height, image.depth, glFormat, glType, mipmap.data );
+						uploadArrayMip( gl, i, 0, mipmap.width, mipmap.height, image.depth, glFormat, glType, mipmap.data );
 
 					}
+
+				} else if ( glFormat === gl.RGBA ) {
+
+					// KTX2 transcoders can return unpacked RGBA mipmaps in a CompressedTexture.
+					gl.texSubImage2D( gl.TEXTURE_2D, i, 0, 0, mipmap.width, mipmap.height, glFormat, glType, mipmap.data );
 
 				} else {
 
-					if ( glFormat !== null ) {
-
-						gl.compressedTexSubImage2D( gl.TEXTURE_2D, i, 0, 0, mipmap.width, mipmap.height, glFormat, mipmap.data );
-
-					} else {
-
-						warn( 'WebGLBackend: Unsupported compressed texture format' );
-
-					}
+					gl.compressedTexSubImage2D( gl.TEXTURE_2D, i, 0, 0, mipmap.width, mipmap.height, glFormat, mipmap.data );
 
 				}
 
@@ -73211,7 +73160,13 @@ class WebGLTextureUtils {
 
 		} else if ( texture.isHTMLTexture ) {
 
-			if ( typeof gl.texElementImage2D === 'function' ) {
+			if ( ! texture._hasPaint ) return;
+
+			if ( typeof gl.texElementSubImage2D === 'function' ) {
+
+				gl.texElementSubImage2D( gl.TEXTURE_2D, 0, 0, 0, options.image );
+
+			} else if ( typeof gl.texElementImage2D === 'function' ) {
 
 				if ( gl.texElementImage2D.length === 3 ) {
 
@@ -73226,6 +73181,10 @@ class WebGLTextureUtils {
 					gl.texElementImage2D( gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, options.image );
 
 				}
+
+			} else {
+
+				throw new Error( 'HTMLTexture requires WebGL element upload support.' );
 
 			}
 
@@ -73568,7 +73527,7 @@ class WebGLTextureUtils {
 			} else {
 
 				// copy data into the 2d texture
-				if ( srcTexture.isDataTexture ) {
+				if ( srcTexture.isDataTexture || ( srcTexture.isCompressedTexture && glFormat === gl.RGBA ) ) {
 
 					gl.texSubImage2D( gl.TEXTURE_2D, dstLevel, dstX, dstY, width, height, glFormat, glType, image.data );
 
@@ -73899,6 +73858,20 @@ class WebGLTextureUtils {
 
 		if ( this._srcFramebuffer !== null ) gl.deleteFramebuffer( this._srcFramebuffer );
 		if ( this._dstFramebuffer !== null ) gl.deleteFramebuffer( this._dstFramebuffer );
+
+	}
+
+}
+
+function uploadArrayMip( gl, level, layer, width, height, depth, format, type, data ) {
+
+	if ( format === gl.RGBA ) {
+
+		gl.texSubImage3D( gl.TEXTURE_2D_ARRAY, level, 0, 0, layer, width, height, depth, format, type, data );
+
+	} else {
+
+		gl.compressedTexSubImage3D( gl.TEXTURE_2D_ARRAY, level, 0, 0, layer, width, height, depth, format, data );
 
 	}
 
@@ -80758,24 +80731,22 @@ class WebGPUTextureUtils {
 		} else if ( texture.isHTMLTexture ) {
 
 			const device = this.backend.device;
-			const canvas = this.backend.renderer.domElement;
 			const image = texture.image;
 
-			if ( typeof device.queue.copyElementImageToTexture !== 'function' ) return;
-
-			// Skip the first frame — the element needs a paint record first.
-			if ( ! textureData.hasPaintCallback ) {
-
-				textureData.hasPaintCallback = true;
-				canvas.requestPaint();
-				return;
-
-			}
+			if ( ! texture._hasPaint ) return;
 
 			const width = textureDescriptorGPU.size.width;
 			const height = textureDescriptorGPU.size.height;
 
-			if ( device.queue.copyElementImageToTexture.length === 2 ) {
+			if ( typeof device.queue.drawElementImageToTexture === 'function' ) {
+
+				device.queue.drawElementImageToTexture( { source: image }, { texture: textureData.texture, size: { width, height } } );
+
+			} else if ( typeof device.queue.copyElementImageToTexture !== 'function' ) {
+
+				throw new Error( 'HTMLTexture requires WebGPU element upload support.' );
+
+			} else if ( device.queue.copyElementImageToTexture.length === 2 ) {
 
 				// Chrome 150+
 

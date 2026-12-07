@@ -714,24 +714,22 @@ class WebGPUTextureUtils {
 		} else if ( texture.isHTMLTexture ) {
 
 			const device = this.backend.device;
-			const canvas = this.backend.renderer.domElement;
 			const image = texture.image;
 
-			if ( typeof device.queue.copyElementImageToTexture !== 'function' ) return;
-
-			// Skip the first frame — the element needs a paint record first.
-			if ( ! textureData.hasPaintCallback ) {
-
-				textureData.hasPaintCallback = true;
-				canvas.requestPaint();
-				return;
-
-			}
+			if ( ! texture._hasPaint ) return;
 
 			const width = textureDescriptorGPU.size.width;
 			const height = textureDescriptorGPU.size.height;
 
-			if ( device.queue.copyElementImageToTexture.length === 2 ) {
+			if ( typeof device.queue.drawElementImageToTexture === 'function' ) {
+
+				device.queue.drawElementImageToTexture( { source: image }, { texture: textureData.texture, size: { width, height } } );
+
+			} else if ( typeof device.queue.copyElementImageToTexture !== 'function' ) {
+
+				throw new Error( 'HTMLTexture requires WebGPU element upload support.' );
+
+			} else if ( device.queue.copyElementImageToTexture.length === 2 ) {
 
 				// Chrome 150+
 

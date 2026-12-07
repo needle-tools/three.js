@@ -11,7 +11,6 @@ function WebGLTextures( _gl, extensions, state, properties, capabilities, utils,
 
 	const _imageDimensions = new Vector2();
 	const _videoTextures = new WeakMap();
-	const _htmlTextures = new Set();
 	let _canvas;
 
 	const _sources = new WeakMap(); // maps WebglTexture objects to instances of TextureSource
@@ -332,12 +331,6 @@ function WebGLTextures( _gl, extensions, state, properties, capabilities, utils,
 		if ( texture.isVideoTexture ) {
 
 			_videoTextures.delete( texture );
-
-		}
-
-		if ( texture.isHTMLTexture ) {
-
-			_htmlTextures.delete( texture );
 
 		}
 
@@ -1256,44 +1249,22 @@ function WebGLTextures( _gl, extensions, state, properties, capabilities, utils,
 
 			} else if ( texture.isHTMLTexture ) {
 
-				if ( 'texElementImage2D' in _gl ) {
+				texture._attach( _gl.canvas );
+				if ( ! texture._hasPaint ) return;
 
-					const canvas = _gl.canvas;
+				if ( typeof _gl.texElementSubImage2D === 'function' ) {
 
-					// Ensure the canvas supports HTML-in-Canvas and the element is a child.
-					if ( ! canvas.hasAttribute( 'layoutsubtree' ) ) {
+					if ( allocateMemory || textureProperties.__htmlWidth !== texture._width || textureProperties.__htmlHeight !== texture._height ) {
 
-						canvas.setAttribute( 'layoutsubtree', 'true' );
-
-					}
-
-					if ( image.parentNode !== canvas ) {
-
-						canvas.appendChild( image );
-
-						// Register and set up a shared paint callback for all HTMLTextures.
-						_htmlTextures.add( texture );
-
-						canvas.onpaint = ( event ) => {
-
-							const changed = event.changedElements;
-
-							for ( const t of _htmlTextures ) {
-
-								if ( changed.includes( t.image ) ) {
-
-									t.needsUpdate = true;
-
-								}
-
-							}
-
-						};
-
-						canvas.requestPaint();
-						return;
+						state.texImage2D( _gl.TEXTURE_2D, 0, glInternalFormat, texture._width, texture._height, 0, glFormat, glType, null );
+						textureProperties.__htmlWidth = texture._width;
+						textureProperties.__htmlHeight = texture._height;
 
 					}
+
+					_gl.texElementSubImage2D( _gl.TEXTURE_2D, 0, 0, 0, image );
+
+				} else if ( typeof _gl.texElementImage2D === 'function' ) {
 
 					if ( _gl.texElementImage2D.length === 3 ) {
 
@@ -1317,6 +1288,10 @@ function WebGLTextures( _gl, extensions, state, properties, capabilities, utils,
 					_gl.texParameteri( _gl.TEXTURE_2D, _gl.TEXTURE_MIN_FILTER, _gl.LINEAR );
 					_gl.texParameteri( _gl.TEXTURE_2D, _gl.TEXTURE_WRAP_S, _gl.CLAMP_TO_EDGE );
 					_gl.texParameteri( _gl.TEXTURE_2D, _gl.TEXTURE_WRAP_T, _gl.CLAMP_TO_EDGE );
+
+				} else {
+
+					throw new Error( 'HTMLTexture requires WebGL element upload support.' );
 
 				}
 
