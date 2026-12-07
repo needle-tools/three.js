@@ -9,9 +9,8 @@ const _pixelToLocal = new Matrix4();
 const _mvp = new Matrix4();
 const _viewport = new Matrix4();
 const _raycaster = new Raycaster();
-const _origin = new Vector3();
-const _direction = new Vector3();
-const _inverseWorld = new Matrix4();
+const _center = new Vector3();
+const _screen = new Vector2();
 const _pixelBasis = new Matrix4();
 const _hits = [];
 const _points = [ new Vector3(), new Vector3(), new Vector3() ];
@@ -22,27 +21,14 @@ function getVisibleFace( mesh, camera ) {
 
 	const geometry = mesh.geometry;
 	if ( ! geometry.boundingBox ) geometry.computeBoundingBox();
-	const bounds = geometry.boundingBox;
-	bounds.getCenter( _origin );
-	_inverseWorld.copy( mesh.matrixWorld ).invert();
-	if ( camera.isOrthographicCamera ) {
-
-		camera.getWorldDirection( _direction ).negate().transformDirection( _inverseWorld );
-
-	} else {
-
-		_direction.setFromMatrixPosition( camera.matrixWorld ).applyMatrix4( _inverseWorld ).sub( _origin );
-
-	}
-	const side = Math.sign( _direction.z );
-	if ( side === 0 ) return null;
-	_origin.z = side > 0 ? bounds.max.z + 1 : bounds.min.z - 1;
+	geometry.boundingBox.getCenter( _center ).applyMatrix4( mesh.matrixWorld ).project( camera );
 	_raycaster.layers.mask = camera.layers.mask;
-	_raycaster.set( _origin.applyMatrix4( mesh.matrixWorld ), _direction.set( 0, 0, - side ).transformDirection( mesh.matrixWorld ) );
+	_raycaster.setFromCamera( _screen.set( _center.x, _center.y ), camera );
 	_hits.length = 0;
-	// Only the flat front or rear can represent one native DOM rectangle.
 	const face = _raycaster.intersectObject( mesh, false, _hits )[ 0 ]?.face;
-	return face && Math.abs( face.normal.z ) > 0.999 ? face : null;
+	if ( ! face ) return null;
+	const { x, y, z } = face.normal;
+	return Math.max( Math.abs( x ), Math.abs( y ), Math.abs( z ) ) > 0.999 ? face : null;
 
 }
 
@@ -69,7 +55,13 @@ function getFaceTransform( mesh, face, texture, width, height ) {
 	// Map source pixels through the hit triangle's UV basis into mesh-local space.
 	_pixelBasis.set( q.x, r.x, 0, p.x, q.y, r.y, 0, p.y, 0, 0, 1, 0, 0, 0, 0, 1 );
 	if ( _pixelBasis.determinant() === 0 ) return false;
-	_pixelToLocal.set( b.x, c.x, 0, a.x, b.y, c.y, 0, a.y, b.z, c.z, 1, a.z, 0, 0, 0, 1 );
+	const normal = face.normal;
+	_pixelToLocal.set(
+		b.x, c.x, normal.x, a.x,
+		b.y, c.y, normal.y, a.y,
+		b.z, c.z, normal.z, a.z,
+		0, 0, 0, 1
+	);
 	_pixelToLocal.multiply( _pixelBasis.invert() );
 	return true;
 
@@ -78,8 +70,8 @@ function getFaceTransform( mesh, face, texture, width, height ) {
 /**
  * Manages interaction for 3D objects independently of the scene graph.
  *
- * Aligns an {@link HTMLTexture}'s native hit region with its mesh's flat front
- * or rear face. The browser dispatches input directly to the live element.
+ * Aligns an {@link HTMLTexture}'s native hit region with the face hit through
+ * the mesh's projected center. The browser dispatches input to the live element.
  *
  * ```js
  * const interactions = new InteractionManager();
@@ -289,9 +281,11 @@ class InteractionManager {
 
 	_clearElement( element ) {
 
-		if ( element.hasAttribute( 'drawable' ) && element.closest( 'canvas' ) === this.element ) {
+		if ( element.closest( 'canvas' ) === this.element ) {
 
-			this.element.clearElementGeometry?.( element );
+			const focused = element.getRootNode().activeElement;
+			if ( focused && element.contains( focused ) ) focused.blur();
+			if ( element.hasAttribute( 'drawable' ) ) this.element.clearElementGeometry?.( element );
 
 		}
 		const styles = this._legacyStyles.get( element );
