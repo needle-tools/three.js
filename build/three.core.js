@@ -29586,6 +29586,8 @@ class HTMLTexture extends Texture {
 		 * @default true
 		 */
 		this.isHTMLTexture = true;
+		this.viewport = null;
+		this.pixelDensity = 1;
 		this.generateMipmaps = false;
 
 		this.needsUpdate = true;
@@ -29597,11 +29599,26 @@ class HTMLTexture extends Texture {
 		this._height = 1;
 		this._onPaint = ( event ) => {
 
-			if ( this._hasPaint && event.changedElements && ! event.changedElements.includes( this.image ) ) return;
+			const canvas = this._canvas;
+			if ( event.changedElements && ! event.changedElements.includes( this.image ) && ! this._checkExistingPaint ) return;
+			this._checkExistingPaint = false;
 
-			const size = this._canvas.getElementImageDefaultSize?.( this.image );
-			const width = Math.ceil( size ? size.width : this.image.offsetWidth );
-			const height = Math.ceil( size ? size.height : this.image.offsetHeight );
+			let size;
+			try {
+
+				size = canvas.getElementImageDefaultSize?.( this.image );
+
+			} catch ( error ) {
+
+				// An eligible drawable can still be waiting for its first paint record.
+				if ( error.name !== 'InvalidStateError' || canvas.getAttribute( 'content' ) !== 'drawable' ||
+					! this.image.hasAttribute( 'drawable' ) || this.image.closest( 'canvas' ) !== canvas ) throw error;
+				this._hasPaint = false;
+				return;
+
+			}
+			const width = Math.ceil( ( size ? size.width : this.image.offsetWidth ) * this.pixelDensity );
+			const height = Math.ceil( ( size ? size.height : this.image.offsetHeight ) * this.pixelDensity );
 
 			this._width = width;
 			this._height = height;
@@ -29624,9 +29641,21 @@ class HTMLTexture extends Texture {
 		const element = this.image;
 		let mount = mounts.get( element );
 		if ( mount && mount.canvas !== canvas ) throw new Error( 'HTMLTexture source is already mounted in another canvas.' );
+		if ( mount && ( mount.viewport?.width !== this.viewport?.width || mount.viewport?.height !== this.viewport?.height ) ) {
+
+			throw new Error( 'Textures sharing a live HTML element must use the same layout dimensions.' );
+
+		}
 		if ( ! mount ) {
 
 			mount = { canvas, parent: element.parentNode, next: element.nextSibling, drawable: element.hasAttribute( 'drawable' ), users: 0 };
+			mount.viewport = this.viewport;
+			if ( this.viewport ) {
+
+				mount.styles = [ 'width', 'height' ].map( key => [ key, element.style.getPropertyValue( key ), element.style.getPropertyPriority( key ) ] );
+				for ( const [ key ] of mount.styles ) element.style.setProperty( key, this.viewport[ key ] + 'px', 'important' );
+
+			}
 			const alreadyMounted = typeof canvas.getElementImageDefaultSize === 'function' ? element.closest( 'canvas' ) === canvas : element.parentNode === canvas;
 			if ( ! alreadyMounted ) moveElement( canvas, element );
 			mounts.set( element, mount );
@@ -29637,6 +29666,8 @@ class HTMLTexture extends Texture {
 		this._element = element;
 		this._canvas = canvas;
 		this._hasPaint = false;
+		// A second texture can bind an already-painted element without changing it.
+		this._checkExistingPaint = element.hasAttribute( 'drawable' ) || typeof canvas.getElementImageDefaultSize !== 'function';
 
 		if ( typeof canvas.getElementImageDefaultSize === 'function' ) {
 
@@ -29663,6 +29694,7 @@ class HTMLTexture extends Texture {
 		if ( -- mount.users === 0 ) {
 
 			mounts.delete( element );
+			for ( const [ key, value, priority ] of mount.styles || [] ) element.style.setProperty( key, value, priority );
 			if ( ! mount.drawable ) element.removeAttribute( 'drawable' );
 			if ( element.parentNode === mount.canvas && mount.parent !== mount.canvas ) {
 

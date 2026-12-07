@@ -718,6 +718,9 @@ class WebGPUTextureUtils {
 
 			if ( ! texture._hasPaint ) return;
 
+			// An offscreen first pass can sample the element before the canvas context exists.
+			this.backend.getContext();
+
 			const width = textureDescriptorGPU.size.width;
 			const height = textureDescriptorGPU.size.height;
 

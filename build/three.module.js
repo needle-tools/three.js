@@ -12344,7 +12344,7 @@ function WebGLTextures( _gl, extensions, state, properties, capabilities, utils,
 
 					}
 
-					_gl.texElementSubImage2D( _gl.TEXTURE_2D, 0, 0, 0, image );
+					_gl.texElementSubImage2D( _gl.TEXTURE_2D, 0, 0, 0, image, { width: texture._width, height: texture._height } );
 
 				} else if ( typeof _gl.texElementImage2D === 'function' ) {
 

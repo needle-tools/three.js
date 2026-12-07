@@ -73164,7 +73164,7 @@ class WebGLTextureUtils {
 
 			if ( typeof gl.texElementSubImage2D === 'function' ) {
 
-				gl.texElementSubImage2D( gl.TEXTURE_2D, 0, 0, 0, options.image );
+				gl.texElementSubImage2D( gl.TEXTURE_2D, 0, 0, 0, options.image, { width: texture._width, height: texture._height } );
 
 			} else if ( typeof gl.texElementImage2D === 'function' ) {
 
@@ -80734,6 +80734,9 @@ class WebGPUTextureUtils {
 			const image = texture.image;
 
 			if ( ! texture._hasPaint ) return;
+
+			// An offscreen first pass can sample the element before the canvas context exists.
+			this.backend.getContext();
 
 			const width = textureDescriptorGPU.size.width;
 			const height = textureDescriptorGPU.size.height;

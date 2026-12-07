@@ -653,7 +653,7 @@ class WebGLTextureUtils {
 
 			if ( typeof gl.texElementSubImage2D === 'function' ) {
 
-				gl.texElementSubImage2D( gl.TEXTURE_2D, 0, 0, 0, options.image );
+				gl.texElementSubImage2D( gl.TEXTURE_2D, 0, 0, 0, options.image, { width: texture._width, height: texture._height } );
 
 			} else if ( typeof gl.texElementImage2D === 'function' ) {
 
