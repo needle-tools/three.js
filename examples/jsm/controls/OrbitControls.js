@@ -510,6 +510,7 @@ class OrbitControls extends Controls {
 
 		this.domElement.addEventListener( 'pointerdown', this._onPointerDown );
 		this.domElement.addEventListener( 'pointercancel', this._onPointerUp );
+		this.domElement.addEventListener( 'lostpointercapture', this._onPointerUp );
 
 		this.domElement.addEventListener( 'contextmenu', this._onContextMenu );
 		this.domElement.addEventListener( 'wheel', this._onMouseWheel, { passive: false } );
@@ -529,6 +530,7 @@ class OrbitControls extends Controls {
 		this.domElement.ownerDocument.removeEventListener( 'pointermove', this._onPointerMove );
 		this.domElement.ownerDocument.removeEventListener( 'pointerup', this._onPointerUp );
 		this.domElement.removeEventListener( 'pointercancel', this._onPointerUp );
+		this.domElement.removeEventListener( 'lostpointercapture', this._onPointerUp );
 
 		this.domElement.removeEventListener( 'wheel', this._onMouseWheel );
 		this.domElement.removeEventListener( 'contextmenu', this._onContextMenu );
@@ -1606,6 +1608,7 @@ class OrbitControls extends Controls {
 function onPointerDown( event ) {
 
 	if ( this.enabled === false ) return;
+	if ( this.domElement.nodeName === 'CANVAS' && event.target !== this.domElement ) return;
 
 	if ( this._pointers.length === 0 ) {
 
@@ -1644,6 +1647,14 @@ function onPointerDown( event ) {
 
 function onPointerMove( event ) {
 
+	// A release inside an embedded document does not bubble to the orbit document.
+	if ( event.pointerType === 'mouse' && event.buttons === 0 && this._isTrackingPointer( event ) ) {
+
+		this._onPointerUp( event );
+		return;
+
+	}
+
 	if ( this.enabled === false ) return;
 
 	if ( event.pointerType === 'touch' ) {
@@ -1660,13 +1671,15 @@ function onPointerMove( event ) {
 
 function onPointerUp( event ) {
 
+	if ( ! this._isTrackingPointer( event ) ) return;
+	if ( event.type === 'lostpointercapture' && event.target !== this.domElement ) return;
 	this._removePointer( event );
 
 	switch ( this._pointers.length ) {
 
 		case 0:
 
-			this.domElement.releasePointerCapture( event.pointerId );
+			if ( this.domElement.hasPointerCapture( event.pointerId ) ) this.domElement.releasePointerCapture( event.pointerId );
 
 			this.domElement.ownerDocument.removeEventListener( 'pointermove', this._onPointerMove );
 			this.domElement.ownerDocument.removeEventListener( 'pointerup', this._onPointerUp );
@@ -1828,6 +1841,7 @@ function onMouseMove( event ) {
 
 function onMouseWheel( event ) {
 
+	if ( this.domElement.nodeName === 'CANVAS' && event.target !== this.domElement ) return;
 	if ( this.enabled === false || this.enableZoom === false || this.state !== _STATE.NONE ) return;
 
 	event.preventDefault();
