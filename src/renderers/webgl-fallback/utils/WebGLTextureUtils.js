@@ -548,55 +548,38 @@ class WebGLTextureUtils {
 
 				const mipmap = mipmaps[ i ];
 
-				if ( texture.isCompressedArrayTexture ) {
+				if ( glFormat === null ) {
 
-					if ( texture.format !== gl.RGBA ) {
+					warn( 'WebGLBackend: Unsupported compressed texture format' );
 
-						if ( glFormat !== null ) {
+				} else if ( texture.isCompressedArrayTexture ) {
 
-							if ( texture.layerUpdates.size > 0 ) {
+					if ( texture.layerUpdates.size > 0 ) {
 
-								const layerByteLength = getByteLength( mipmap.width, mipmap.height, texture.format, texture.type );
+						const layerByteLength = getByteLength( mipmap.width, mipmap.height, texture.format, texture.type );
+						const elements = layerByteLength / mipmap.data.BYTES_PER_ELEMENT;
 
-								for ( const layerIndex of texture.layerUpdates ) {
+						for ( const layer of texture.layerUpdates ) {
 
-									const layerData = mipmap.data.subarray(
-										layerIndex * layerByteLength / mipmap.data.BYTES_PER_ELEMENT,
-										( layerIndex + 1 ) * layerByteLength / mipmap.data.BYTES_PER_ELEMENT
-									);
-									gl.compressedTexSubImage3D( gl.TEXTURE_2D_ARRAY, i, 0, 0, layerIndex, mipmap.width, mipmap.height, 1, glFormat, layerData );
-
-								}
-
-							} else {
-
-								gl.compressedTexSubImage3D( gl.TEXTURE_2D_ARRAY, i, 0, 0, 0, mipmap.width, mipmap.height, image.depth, glFormat, mipmap.data );
-
-							}
-
-						} else {
-
-							warn( 'WebGLBackend: Attempt to load unsupported compressed texture format in .uploadTexture()' );
+							const data = mipmap.data.subarray( layer * elements, ( layer + 1 ) * elements );
+							uploadArrayMip( gl, i, layer, mipmap.width, mipmap.height, 1, glFormat, glType, data );
 
 						}
 
 					} else {
 
-						gl.texSubImage3D( gl.TEXTURE_2D_ARRAY, i, 0, 0, 0, mipmap.width, mipmap.height, image.depth, glFormat, glType, mipmap.data );
+						uploadArrayMip( gl, i, 0, mipmap.width, mipmap.height, image.depth, glFormat, glType, mipmap.data );
 
 					}
+
+				} else if ( glFormat === gl.RGBA ) {
+
+					// KTX2 transcoders can return unpacked RGBA mipmaps in a CompressedTexture.
+					gl.texSubImage2D( gl.TEXTURE_2D, i, 0, 0, mipmap.width, mipmap.height, glFormat, glType, mipmap.data );
 
 				} else {
 
-					if ( glFormat !== null ) {
-
-						gl.compressedTexSubImage2D( gl.TEXTURE_2D, i, 0, 0, mipmap.width, mipmap.height, glFormat, mipmap.data );
-
-					} else {
-
-						warn( 'WebGLBackend: Unsupported compressed texture format' );
-
-					}
+					gl.compressedTexSubImage2D( gl.TEXTURE_2D, i, 0, 0, mipmap.width, mipmap.height, glFormat, mipmap.data );
 
 				}
 
@@ -1023,7 +1006,7 @@ class WebGLTextureUtils {
 			} else {
 
 				// copy data into the 2d texture
-				if ( srcTexture.isDataTexture ) {
+				if ( srcTexture.isDataTexture || ( srcTexture.isCompressedTexture && glFormat === gl.RGBA ) ) {
 
 					gl.texSubImage2D( gl.TEXTURE_2D, dstLevel, dstX, dstY, width, height, glFormat, glType, image.data );
 
@@ -1354,6 +1337,20 @@ class WebGLTextureUtils {
 
 		if ( this._srcFramebuffer !== null ) gl.deleteFramebuffer( this._srcFramebuffer );
 		if ( this._dstFramebuffer !== null ) gl.deleteFramebuffer( this._dstFramebuffer );
+
+	}
+
+}
+
+function uploadArrayMip( gl, level, layer, width, height, depth, format, type, data ) {
+
+	if ( format === gl.RGBA ) {
+
+		gl.texSubImage3D( gl.TEXTURE_2D_ARRAY, level, 0, 0, layer, width, height, depth, format, type, data );
+
+	} else {
+
+		gl.compressedTexSubImage3D( gl.TEXTURE_2D_ARRAY, level, 0, 0, layer, width, height, depth, format, data );
 
 	}
 
