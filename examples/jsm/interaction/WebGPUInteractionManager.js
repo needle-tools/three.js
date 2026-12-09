@@ -151,10 +151,21 @@ class WebGPUInteractionManager extends InteractionManager {
 		this.nextHover = now + stationaryMouseInterval;
 		this.dirty = false;
 		const { picker, point, camera, scene } = this;
-		this.pending = picker.pick( scene, camera, point.x, point.y ).then( hit => {
+		const read = this.readFrame?.( scene, camera, point.x, point.y ) ?? picker.pick( scene, camera, point.x, point.y, this.refineHitRegion ? 16 : 0 );
+		this.pending = read.then( hit => {
 
-			if ( picker !== this.picker || point !== this.point || camera !== this.camera || scene !== this.scene || this.pressed ) return;
+			if ( picker !== this.picker || ! this.point || camera !== this.camera || scene !== this.scene || this.pressed ) return;
 			const geometry = hit && this.objects.includes( hit.object ) && pageGeometry( hit, this.element, point );
+			if ( geometry ) this.refineHitRegion?.( hit, geometry );
+			if ( point !== this.point ) {
+
+				if ( ! geometry ) return;
+				const rect = this.element.getBoundingClientRect();
+				const current = geometry.canvasTransform.inverse().transformPoint( { x: this.point.x - rect.left, y: this.point.y - rect.top } );
+				const clip = geometry.canvasClip;
+				if ( current.x < clip.x || current.x >= clip.x + clip.width || current.y < clip.y || current.y >= clip.y + clip.height ) return;
+
+			}
 			const element = geometry && hit.texture.image;
 			if ( this.hitElement !== element ) this._releaseHit();
 			if ( ! element ) return;

@@ -79,7 +79,7 @@ class HTMLTexturePicker {
 
 	}
 
-	async pick( scene, camera, clientX, clientY ) {
+	async pick( scene, camera, clientX, clientY, radius = 0 ) {
 
 		const renderer = this.renderer;
 		const rect = renderer.domElement.getBoundingClientRect();
@@ -87,8 +87,10 @@ class HTMLTexturePicker {
 		if ( x < 0 || y < 0 || x >= rect.width || y >= rect.height ) return null;
 
 		// Crop after the original vertex shader, keeping its camera and GPU deformation.
-		this.crop.value.set( rect.width, 0, 0, rect.width - 2 * x,
-			0, rect.height, 0, 2 * y - rect.height, 0, 0, 1, 0, 0, 0, 0, 1 );
+		const size = 2 * radius + 1;
+		this.target.setSize( size, size );
+		this.crop.value.set( rect.width / size, 0, 0, ( rect.width - 2 * x ) / size,
+			0, rect.height / size, 0, ( 2 * y - rect.height ) / size, 0, 0, 1, 0, 0, 0, 0, 1 );
 		const state = RendererUtils.resetRendererAndSceneState( renderer, scene );
 		let pixels;
 		try {
@@ -101,7 +103,10 @@ class HTMLTexturePicker {
 			} );
 			renderer.clear();
 			renderer.render( scene, camera );
-			pixels = Promise.all( [ 0, 1 ].map( index => renderer.readRenderTargetPixelsAsync( this.target, 0, 0, 1, 1, index ) ) );
+			pixels = Promise.all( [
+				renderer.readRenderTargetPixelsAsync( this.target, 0, 0, size, size, 0 ),
+				renderer.readRenderTargetPixelsAsync( this.target, radius, radius, 1, 1, 1 )
+			] );
 
 		} finally {
 
@@ -109,13 +114,23 @@ class HTMLTexturePicker {
 
 		}
 
-		const [ [ u, v, id, materialId ], [ ux, vx, uy, vy ] ] = await pixels;
+		const [ samples, [ ux, vx, uy, vy ] ] = await pixels;
+		const stride = radius ? ( samples.length - size * 4 ) / ( size - 1 ) : 4;
+		const center = radius * stride + radius * 4;
+		const [ u, v, id, materialId ] = samples.subarray( center, center + 4 );
 		const object = id && scene.getObjectById( id - 1 );
 		if ( ! object ) return null;
 		const material = Array.isArray( object.material ) ? object.material.find( item => item.id === materialId ) : object.material;
 		const map = getInteractionTexture( material );
 		if ( material?.id !== materialId || ! map?.isHTMLTexture ) return null;
-		return { object, texture: map, uv: new Vector2( u, v ), dx: new Vector2( ux, vx ), dy: new Vector2( uy, vy ) };
+		const neighborhood = radius ? { radius, scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0, sample( ox, oy, value ) {
+			if ( Math.abs( ox ) > radius || Math.abs( oy ) > radius || x + ox < 0 || y + oy < 0 || x + ox >= rect.width || y + oy >= rect.height ) return false;
+			const i = center + oy * stride + ox * 4;
+			if ( samples[ i + 2 ] !== id || samples[ i + 3 ] !== materialId ) return false;
+			value.set( samples[ i ], samples[ i + 1 ] );
+			return true;
+		} } : undefined;
+		return { object, texture: map, uv: new Vector2( u, v ), dx: new Vector2( ux, vx ), dy: new Vector2( uy, vy ), neighborhood };
 
 	}
 
