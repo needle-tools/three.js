@@ -444,9 +444,20 @@ class KTX2Loader extends Loader {
 
 			const mipmaps = faces[ 0 ].mipmaps;
 
-			texture = container.layerCount > 1
-				? new CompressedArrayTexture( mipmaps, width, height, container.layerCount, format, type )
-				: new CompressedTexture( mipmaps, width, height, format, type );
+			if ( container.layerCount > 1 ) {
+
+				texture = new CompressedArrayTexture( mipmaps, width, height, container.layerCount, format, type );
+
+			} else if ( UNCOMPRESSED_FORMATS.has( format ) ) {
+
+				texture = new DataTexture( mipmaps[ 0 ].data, width, height, format, type );
+				texture.mipmaps = mipmaps;
+
+			} else {
+
+				texture = new CompressedTexture( mipmaps, width, height, format, type );
+
+			}
 
 		}
 
