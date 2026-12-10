@@ -1,7 +1,7 @@
 import {
 	FloatType, Matrix4, NearestFilter, NoBlending, RenderTarget, RendererUtils, Vector2
 } from 'three/webgpu';
-import { modelViewProjection, outputStruct, texture, uniform, uv, vec4 } from 'three/tsl';
+import { Fn, modelViewProjection, outputStruct, texture, uniform, uv, vec4 } from 'three/tsl';
 import { getHTMLTextureSampler, getInteractionTexture } from './HTMLTextureBinding.js';
 
 /** Reads the visible mesh, material UV and UV gradient at a canvas CSS pixel. */
@@ -40,7 +40,13 @@ class HTMLTexturePicker {
 		if ( map?.isHTMLTexture ) {
 
 			const sample = sampler ?? texture( map );
-			coords = sample.uvNode ?? uv( map.channel );
+			coords = Fn( builder => {
+
+				const context = builder.context;
+				const explicit = context.forceUVContext && context.getUV ? null : sample.uvNode;
+				return explicit ?? context.getUV?.( sample, builder ) ?? uv( map.channel );
+
+			} )();
 			if ( sample.updateMatrix ) coords = sample.getTransformedUV( coords );
 
 		}
