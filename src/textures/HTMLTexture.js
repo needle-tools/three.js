@@ -61,6 +61,7 @@ class HTMLTexture extends Texture {
 		this._canvas = null;
 		this._element = null;
 		this._hasPaint = false;
+		this._paintImage = null;
 		this._width = 1;
 		this._height = 1;
 		this._onPaint = ( event ) => {
@@ -90,13 +91,17 @@ class HTMLTexture extends Texture {
 			this._height = height;
 
 			this._hasPaint = width > 0 && height > 0;
+			// WebGPU can upload between paints, after the live record has been discarded.
+			const paintImage = this._capturePaint && this._hasPaint ? canvas.captureElementImage( this.image ) : null;
+			this._paintImage?.close();
+			this._paintImage = paintImage;
 			this.needsUpdate = true;
 
 		};
 
 	}
 
-	_attach( canvas ) {
+	_attach( canvas, capturePaint = false ) {
 
 		if ( canvas.ownerDocument !== this.image.ownerDocument ) throw new Error( 'HTMLTexture needs an element in the renderer document. Use the iframe for a whole embedded page.' );
 		if ( this._canvas === canvas && this._element === this.image && this.image.closest( 'canvas' ) === canvas ) return;
@@ -132,6 +137,7 @@ class HTMLTexture extends Texture {
 		this._element = element;
 		this._canvas = canvas;
 		this._hasPaint = false;
+		this._capturePaint = capturePaint && typeof canvas.captureElementImage === 'function';
 		// A second texture can bind an already-painted element without changing it.
 		this._checkExistingPaint = element.hasAttribute( 'drawable' ) || typeof canvas.getElementImageDefaultSize !== 'function';
 
@@ -174,6 +180,8 @@ class HTMLTexture extends Texture {
 		this._element = null;
 		this._canvas = null;
 		this._hasPaint = false;
+		this._paintImage?.close();
+		this._paintImage = null;
 
 	}
 

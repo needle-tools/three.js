@@ -233,7 +233,7 @@ class Textures extends DataMap {
 
 		if ( texture.isHTMLTexture && texture.image ) {
 
-			texture._attach( this.renderer.domElement );
+			texture._attach( this.renderer.domElement, typeof backend.device?.queue.drawElementImageToTexture === 'function' );
 
 		}
 
