@@ -35341,7 +35341,7 @@ class Textures extends DataMap {
 
 		if ( texture.isHTMLTexture && texture.image ) {
 
-			texture._attach( this.renderer.domElement );
+			texture._attach( this.renderer.domElement, typeof backend.device?.queue.drawElementImageToTexture === 'function' );
 
 		}
 
@@ -80733,7 +80733,7 @@ class WebGPUTextureUtils {
 			const device = this.backend.device;
 			const image = texture.image;
 
-			if ( ! texture._hasPaint ) return;
+			if ( ! texture._hasPaint && ! texture._paintImage ) return;
 
 			// An offscreen first pass can sample the element before the canvas context exists.
 			this.backend.getContext();
@@ -80743,7 +80743,7 @@ class WebGPUTextureUtils {
 
 			if ( typeof device.queue.drawElementImageToTexture === 'function' ) {
 
-				device.queue.drawElementImageToTexture( { source: image }, { texture: textureData.texture, size: { width, height } } );
+				device.queue.drawElementImageToTexture( { source: texture._paintImage ?? image }, { texture: textureData.texture, size: { width, height } } );
 
 			} else if ( typeof device.queue.copyElementImageToTexture !== 'function' ) {
 

@@ -1,4 +1,4 @@
-export const REVISION = '186.2-alpha.2';
+export const REVISION = '186.3-alpha';
 
 /**
  * Represents mouse buttons and interaction types in context of controls.
