@@ -5,6 +5,28 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## 0.186.3-alpha – 2026-12-17 – Interactive HTML on 3D meshes
+
+### Added
+
+- Render native `HTMLTexture` content with `WebGPURenderer`, its WebGL fallback, and `WebGLRenderer`. Put interactive HTML controls directly on a mesh.
+- Use `WebGPUInteractionManager` to pick native HTML controls on GPU-deformed meshes and decals that override UVs.
+
+### Changed
+
+- Use the page’s CSS cursor by default in `OrbitControls` (upstream #35347).
+- Return a `DataTexture` from `KTX2Loader` when a 2D texture transcodes to uncompressed pixels.
+
+### Fixed
+
+- Keep native HTML textures paintable between WebGPU frames and size them from available browser paint records.
+- Keep native HTML hit regions aligned with the visible texture as the pointer moves.
+- Restore `OrbitControls` zoom after pointer capture crosses native HTML controls.
+- Fix uploads and copies of decoded RGBA mipmaps in the WebGL fallback.
+- Fix screen-space reflection shader compilation and missed reflection hits on hardware WebGL2.
+- Fix `WebGLRenderer` material compilation when the legacy `onBuild` hook is absent.
+- Preserve shaders built by the active WebGL nodes handler when the legacy node hook is installed.
+
 ## [0.186.2-alpha.2] – 2026-11-21
 - Fix node materials on WebGLRenderer drawing nothing once many are alive: uniform blocks now reuse binding points instead of each holding one until disposed (upstream #34669).
 
