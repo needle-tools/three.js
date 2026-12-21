@@ -160,11 +160,13 @@ class NodeManager extends DataMap {
 	 * @private
 	 * @param {RenderObject} renderObject - The render object.
 	 * @param {Material} material - The material to use.
+	 * @param {?Object} [sceneNodes=null] - Environment and fog nodes captured during the render hook.
 	 * @return {NodeBuilder} The configured node builder.
 	 */
-	_createNodeBuilder( renderObject, material ) {
+	_createNodeBuilder( renderObject, material, sceneNodes = null ) {
 
 		const nodeBuilder = this.backend.createNodeBuilder( renderObject.object, this.renderer );
+		nodeBuilder.geometry = renderObject.geometry;
 		const onNodeBuilderCreated = this.renderer.debug.onNodeBuilderCreated;
 
 		if ( onNodeBuilderCreated !== null ) onNodeBuilderCreated( nodeBuilder, renderObject );
@@ -174,8 +176,8 @@ class NodeManager extends DataMap {
 		nodeBuilder.camera = renderObject.camera;
 		nodeBuilder.context.material = material;
 		nodeBuilder.lightsNode = renderObject.lightsNode;
-		nodeBuilder.environmentNode = this.getEnvironmentNode( renderObject.scene );
-		nodeBuilder.fogNode = this.getFogNode( renderObject.scene );
+		nodeBuilder.environmentNode = sceneNodes !== null ? sceneNodes.environment : this.getEnvironmentNode( renderObject.scene );
+		nodeBuilder.fogNode = sceneNodes !== null ? sceneNodes.fog : this.getFogNode( renderObject.scene );
 		nodeBuilder.clippingContext = renderObject.clippingContext;
 
 		if ( this.renderer.getOutputRenderTarget() ? this.renderer.getOutputRenderTarget().multiview : false ) {
@@ -193,9 +195,10 @@ class NodeManager extends DataMap {
 	 *
 	 * @param {RenderObject} renderObject - The render object.
 	 * @param {boolean} [useAsync=false] - Whether to use async build with yielding.
+	 * @param {?Object} [sceneNodes=null] - Environment and fog nodes captured during the render hook.
 	 * @return {NodeBuilderState|Promise<NodeBuilderState>} The node builder state (or Promise if async).
 	 */
-	getForRender( renderObject, useAsync = false ) {
+	getForRender( renderObject, useAsync = false, sceneNodes = null, withState = callback => callback() ) {
 
 		const renderObjectData = this.get( renderObject );
 
@@ -213,13 +216,13 @@ class NodeManager extends DataMap {
 
 				const buildNodeBuilder = async () => {
 
-					let nodeBuilder = this._createNodeBuilder( renderObject, renderObject.material );
+					let nodeBuilder = withState( () => this._createNodeBuilder( renderObject, renderObject.material, sceneNodes ) );
 
 					try {
 
 						if ( useAsync ) {
 
-							await nodeBuilder.buildAsync();
+							await nodeBuilder.buildAsync( withState );
 
 						} else {
 
@@ -229,11 +232,11 @@ class NodeManager extends DataMap {
 
 					} catch ( e ) {
 
-						nodeBuilder = this._createNodeBuilder( renderObject, new NodeMaterial() );
+						nodeBuilder = withState( () => this._createNodeBuilder( renderObject, new NodeMaterial(), sceneNodes ) );
 
 						if ( useAsync ) {
 
-							await nodeBuilder.buildAsync();
+							await nodeBuilder.buildAsync( withState );
 
 						} else {
 
@@ -265,7 +268,7 @@ class NodeManager extends DataMap {
 				} else {
 
 					// Synchronous path - call buildNodeBuilder but don't await
-					let nodeBuilder = this._createNodeBuilder( renderObject, renderObject.material );
+					let nodeBuilder = this._createNodeBuilder( renderObject, renderObject.material, sceneNodes );
 
 					try {
 
@@ -273,7 +276,7 @@ class NodeManager extends DataMap {
 
 					} catch ( e ) {
 
-						nodeBuilder = this._createNodeBuilder( renderObject, new NodeMaterial() );
+						nodeBuilder = this._createNodeBuilder( renderObject, new NodeMaterial(), sceneNodes );
 						nodeBuilder.build();
 
 						let stackTrace = e.stackTrace;
@@ -313,11 +316,12 @@ class NodeManager extends DataMap {
 	 * Use this in compileAsync() to prevent blocking the main thread.
 	 *
 	 * @param {RenderObject} renderObject - The render object.
+	 * @param {?Object} [sceneNodes=null] - Environment and fog nodes captured during the render hook.
 	 * @return {Promise<NodeBuilderState>} A promise that resolves to the node builder state.
 	 */
-	getForRenderAsync( renderObject ) {
+	getForRenderAsync( renderObject, sceneNodes = null, withState ) {
 
-		const result = this.getForRender( renderObject, true );
+		const result = this.getForRender( renderObject, true, sceneNodes, withState );
 
 		// Ensure we always return a Promise (cache hit returns nodeBuilderState directly)
 		if ( result.then ) {

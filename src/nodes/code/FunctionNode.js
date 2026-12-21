@@ -133,6 +133,8 @@ class FunctionNode extends CodeNode {
 				// use a custom property name
 
 				nodeCode.name = name;
+				nodeCode.isShaderFunction = true;
+				nodeCode.isAutoNamedFunction = this.isAutoNamedFunction === true;
 
 				builder.registerDeclaration( nodeCode );
 

@@ -62,6 +62,12 @@ class Pipelines extends DataMap {
 		this.caches = new Map();
 
 		/**
+		 * Tracks asynchronous render pipelines until their creation has completed.
+		 * @type {WeakMap<RenderObjectPipeline,Promise>}
+		 */
+		this.pendingRenderPipelines = new WeakMap();
+
+		/**
 		 * This dictionary maintains for each shader stage type (vertex,
 		 * fragment and compute) the programmable stage objects which
 		 * represent the actual shader code.
@@ -242,6 +248,13 @@ class Pipelines extends DataMap {
 
 		}
 
+		if ( promises !== null ) {
+
+			const pending = this.pendingRenderPipelines.get( data.pipeline );
+			if ( pending !== undefined ) promises.push( pending );
+
+		}
+
 		return data.pipeline;
 
 	}
@@ -316,6 +329,7 @@ class Pipelines extends DataMap {
 		super.dispose();
 
 		this.caches = new Map();
+		this.pendingRenderPipelines = new WeakMap();
 		this.programs = {
 			vertex: new Map(),
 			fragment: new Map(),
@@ -395,11 +409,18 @@ class Pipelines extends DataMap {
 
 			renderObject.pipeline = pipeline;
 
-			// The `promises` array is `null` by default and only set to an empty array when
-			// `Renderer.compileAsync()` is used. The next call actually fills the array with
-			// pending promises that resolve when the render pipelines are ready for rendering.
+			// Track asynchronous creation so cached pipelines also wait for completion.
 
-			this.backend.createRenderPipeline( renderObject, promises );
+			const pipelinePromises = promises === null ? null : [];
+			this.backend.createRenderPipeline( renderObject, pipelinePromises );
+			if ( pipelinePromises !== null && pipelinePromises.length > 0 ) {
+
+				const pending = Promise.all( pipelinePromises );
+				this.pendingRenderPipelines.set( pipeline, pending );
+				const clear = () => this.pendingRenderPipelines.delete( pipeline );
+				pending.then( clear, clear );
+
+			}
 
 		}
 

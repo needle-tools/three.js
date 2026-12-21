@@ -297,22 +297,14 @@ class WebGPUPipelineUtils {
 					}
 
 					_renderPipelineDescriptor.reset();
+					// Pop synchronously so overlapping requests have independent error scopes.
+					const errorScopePromise = device.popErrorScope();
 
-					if ( pipelinePromise !== null ) {
-
-						try {
-
-							pipelineData.pipeline = await pipelinePromise;
-
-						} catch ( err ) {
-
-							asyncError = err;
-
-						}
-
-					}
-
-					const errorScope = await device.popErrorScope();
+					const [ pipelineResult, scopeResult ] = await Promise.allSettled( [ pipelinePromise, errorScopePromise ] );
+					if ( pipelineResult.status === 'rejected' ) asyncError = pipelineResult.reason;
+					else if ( pipelinePromise !== null ) pipelineData.pipeline = pipelineResult.value;
+					if ( scopeResult.status === 'rejected' ) asyncError = asyncError || scopeResult.reason;
+					const errorScope = scopeResult.status === 'fulfilled' ? scopeResult.value : null;
 
 					if ( errorScope !== null || asyncError !== null ) {
 

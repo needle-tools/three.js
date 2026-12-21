@@ -2553,6 +2553,7 @@ class NodeBuilder {
 		if ( fn === undefined ) {
 
 			fn = new FunctionNode();
+			fn.isAutoNamedFunction = shaderNode.autoLayoutName === shaderNode.layout.name;
 
 			const previous = this.currentFunctionNode;
 
@@ -3248,9 +3249,9 @@ class NodeBuilder {
 	 *
 	 * @return {Promise<NodeBuilder>} A promise that resolves to this node builder.
 	 */
-	async buildAsync() {
+	async buildAsync( withState = callback => callback() ) {
 
-		this.prebuild();
+		withState( () => this.prebuild() );
 
 		// setup() -> stage 1: create possible new nodes and/or return an output reference node
 		// analyze()   -> stage 2: analyze nodes to possible optimization and validation
@@ -3258,33 +3259,41 @@ class NodeBuilder {
 
 		for ( const buildStage of defaultBuildStages ) {
 
-			this.setBuildStage( buildStage );
+			withState( () => {
 
-			if ( this.context.position && this.context.position.isNode ) {
+				this.setBuildStage( buildStage );
 
-				this.flowNodeFromShaderStage( 'vertex', this.context.position );
+				if ( this.context.position && this.context.position.isNode ) {
 
-			}
+					this.flowNodeFromShaderStage( 'vertex', this.context.position );
+
+				}
+
+			} );
 
 			for ( const shaderStage of shaderStages ) {
 
-				this.setShaderStage( shaderStage );
+				withState( () => {
 
-				const flowNodes = this.flowNodes[ shaderStage ];
+					this.setShaderStage( shaderStage );
 
-				for ( const node of flowNodes ) {
+					const flowNodes = this.flowNodes[ shaderStage ];
 
-					if ( buildStage === 'generate' ) {
+					for ( const node of flowNodes ) {
 
-						this.flowNode( node );
+						if ( buildStage === 'generate' ) {
 
-					} else {
+							this.flowNode( node );
 
-						node.build( this );
+						} else {
+
+							node.build( this );
+
+						}
 
 					}
 
-				}
+				} );
 
 				// Yield to main thread after each shader stage to prevent blocking
 				await yieldToMain();
@@ -3293,13 +3302,17 @@ class NodeBuilder {
 
 		}
 
-		this.setBuildStage( null );
-		this.setShaderStage( null );
+		withState( () => {
 
-		// stage 4: build code for a specific output
+			this.setBuildStage( null );
+			this.setShaderStage( null );
 
-		this.buildCode();
-		this.buildUpdateNodes();
+			// stage 4: build code for a specific output
+
+			this.buildCode();
+			this.buildUpdateNodes();
+
+		} );
 
 		return this;
 

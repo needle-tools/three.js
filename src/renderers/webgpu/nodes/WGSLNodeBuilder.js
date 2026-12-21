@@ -216,6 +216,8 @@ fn tsl_biquadraticTexture_array( map : texture_2d_array<f32>, coord : vec2f, iRe
 ` )
 };
 
+const wgslPolyfillNodes = new Set( Object.values( wgslPolyfill ) );
+
 const wgslMethods = {
 	dFdx: 'dpdx',
 	dFdy: '- dpdy',
@@ -2312,6 +2314,121 @@ ${ flowData.code }
 	}
 
 	/**
+	 * Marks built-in functions so they can be emitted in a fixed order.
+	 */
+	getCodeFromNode( node, type, shaderStage = this.shaderStage ) {
+
+		const nodeCode = super.getCodeFromNode( node, type, shaderStage );
+
+		if ( wgslPolyfillNodes.has( node ) ) nodeCode.isWGSLPolyfill = true;
+
+		return nodeCode;
+
+	}
+
+	getCodes( shaderStage, functionOrder = null ) {
+
+		const codes = this.codes[ shaderStage ] || [];
+		const polyfills = [], authored = [], named = [], generated = [];
+
+		for ( const nodeCode of codes ) {
+
+			if ( nodeCode.isWGSLPolyfill ) polyfills.push( nodeCode.code );
+			else if ( nodeCode.isAutoNamedFunction ) generated.push( nodeCode );
+			else if ( nodeCode.isShaderFunction ) named.push( nodeCode.code );
+			else authored.push( nodeCode.code );
+
+		}
+
+		if ( functionOrder !== null ) {
+
+			generated.sort( ( a, b ) => functionOrder.get( a.name ) - functionOrder.get( b.name ) );
+
+		}
+
+		// WGSL module-scope functions can be referenced before their declaration.
+		return [ ...polyfills.sort(), ...authored, ...named.sort(), ...generated.map( node => node.code ) ].map( code => code + '\n' ).join( '' );
+
+	}
+
+	/**
+	 * Assigns shader-local function names in dependency order from the entry
+	 * point, independent of the order cached includes were emitted.
+	 */
+	_getStableWGSL( code, shaderStage ) {
+
+		const codes = this.codes[ shaderStage ] || [];
+		const functions = new Map( codes.filter( node => node.isAutoNamedFunction ).map( node => [ node.name, node ] ) );
+
+		if ( functions.size === 0 ) return code;
+
+		const identifierPattern = /[A-Za-z_][A-Za-z_0-9]*(?=\s*\()/g;
+		const identifiers = new Set( code.match( /[A-Za-z_][A-Za-z_0-9]*/g ) );
+		const names = new Map(), order = new Map();
+		const originalCodes = this.getCodes( shaderStage );
+
+		const visit = ( name, mapping ) => {
+
+			const node = functions.get( name );
+
+			if ( node === undefined || mapping.has( name ) ) return;
+
+			mapping.set( name, mapping.size );
+
+			for ( const call of node.code.matchAll( identifierPattern ) ) visit( call[ 0 ], mapping );
+
+		};
+
+		// Start with the shader entry point and then explicitly named/native code.
+		// No generated declaration order enters the traversal.
+		const roots = code.replace( originalCodes, '' ) + codes.filter( node => ! node.isAutoNamedFunction ).map( node => node.code ).sort().join( '\n' );
+
+		for ( const call of roots.matchAll( identifierPattern ) ) visit( call[ 0 ], order );
+
+		// Some generators also emit unused functions. Preserve them and order
+		// their dependency graphs without using the temporary identifiers.
+		const remaining = Array.from( functions.keys() ).filter( name => ! order.has( name ) );
+		const keys = new Map();
+
+		for ( const name of remaining ) {
+
+			const local = new Map( order );
+			visit( name, local );
+			const key = Array.from( local.keys() ).slice( order.size ).map( dependency =>
+				functions.get( dependency ).code.replace( identifierPattern, id => local.has( id ) ? 'generated' + local.get( id ) : id )
+			).join( '\n' );
+			keys.set( name, key );
+
+		}
+
+		remaining.sort( ( a, b ) => keys.get( a ) < keys.get( b ) ? - 1 : keys.get( a ) > keys.get( b ) ? 1 : 0 );
+
+		for ( const name of remaining ) visit( name, order );
+
+		let index = 0;
+
+		for ( const name of order.keys() ) {
+
+			let stableName;
+
+			do {
+
+				stableName = 'tslFn' + index ++;
+
+			} while ( identifiers.has( stableName ) );
+
+			names.set( name, stableName );
+
+		}
+
+		const ordered = code.replace( originalCodes, this.getCodes( shaderStage, order ) );
+
+		// Only function declarations and calls use the generated names in WGSL.
+		return ordered.replace( identifierPattern, name => names.get( name ) || name );
+
+	}
+
+	/**
 	 * Controls the code build of the shader stages.
 	 */
 	buildCode() {
@@ -2409,15 +2526,15 @@ ${ flowData.code }
 
 		if ( this.material !== null ) {
 
-			this.vertexShader = this._getWGSLVertexCode( shadersData.vertex );
-			this.fragmentShader = this._getWGSLFragmentCode( shadersData.fragment );
+			this.vertexShader = this._getStableWGSL( this._getWGSLVertexCode( shadersData.vertex ), 'vertex' );
+			this.fragmentShader = this._getStableWGSL( this._getWGSLFragmentCode( shadersData.fragment ), 'fragment' );
 
 		} else {
 
 			// Early strictly validated in computeNode
 			const workgroupSize = this.compute.workgroupSize;
 
-			this.computeShader = this._getWGSLComputeCode( shadersData.compute, workgroupSize );
+			this.computeShader = this._getStableWGSL( this._getWGSLComputeCode( shadersData.compute, workgroupSize ), 'compute' );
 
 		}
 

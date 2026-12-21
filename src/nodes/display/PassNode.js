@@ -777,25 +777,37 @@ class PassNode extends TempNode {
 	 *
 	 * @async
 	 * @param {Renderer} renderer - The renderer.
+	 * @param {number} [renderCallDepth=0] - The nesting depth of the pass during rendering.
 	 * @return {Promise} A Promise that resolves when the compile has been finished.
 	 * @see {@link Renderer#compileAsync}
 	 */
-	async compileAsync( renderer ) {
+	async compileAsync( renderer, renderCallDepth = 0, options ) {
+
+		if ( ! renderer.hasInitialized() ) await renderer.init();
 
 		const currentRenderTarget = renderer.getRenderTarget();
 		const currentMRT = renderer.getMRT();
+		const currentActiveCubeFace = renderer.getActiveCubeFace();
+		const currentActiveMipmapLevel = renderer.getActiveMipmapLevel();
 
-		renderer.setRenderTarget( this.renderTarget );
-		renderer.setMRT( this._mrt );
+		this._configureRenderTarget( renderer );
+		try {
 
-		await renderer.compileAsync( this.scene, this.camera );
+			renderer.setRenderTarget( this.renderTarget );
+			renderer.setMRT( this._mrt );
 
-		renderer.setRenderTarget( currentRenderTarget );
-		renderer.setMRT( currentMRT );
+			return renderer.compileAsync( this.scene, this.camera, null, null, renderCallDepth, options );
+
+		} finally {
+
+			renderer.setRenderTarget( currentRenderTarget, currentActiveCubeFace, currentActiveMipmapLevel );
+			renderer.setMRT( currentMRT );
+
+		}
 
 	}
 
-	setup( { renderer } ) {
+	_configureRenderTarget( renderer ) {
 
 		this.renderTarget.samples = this.options.samples === undefined ? renderer.samples : this.options.samples;
 
@@ -807,6 +819,11 @@ class PassNode extends TempNode {
 
 		}
 
+	}
+
+	setup( { renderer } ) {
+
+		this._configureRenderTarget( renderer );
 		return this.scope === PassNode.COLOR ? this.getTextureNode() : this.getLinearDepthNode();
 
 	}

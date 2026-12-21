@@ -813,6 +813,7 @@ class ShaderNodeInternal extends Node {
 
 		this.jsFunc = jsFunc;
 		this.layout = null;
+		this.autoLayoutName = null;
 
 		this.global = true;
 
@@ -1048,6 +1049,7 @@ class FnNode extends Node {
 	setLayout( layout ) {
 
 		const nodeType = this.shaderNode.nodeType;
+		this.shaderNode.autoLayoutName = null;
 
 		if ( typeof layout.inputs !== 'object' ) {
 
@@ -1069,6 +1071,7 @@ class FnNode extends Node {
 			}
 
 			layout = fullLayout;
+			this.shaderNode.autoLayoutName = fullLayout.name;
 
 		}
 

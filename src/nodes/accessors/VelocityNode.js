@@ -69,6 +69,12 @@ class VelocityNode extends TempNode {
 		this.previousModelWorldMatrix = uniform( new Matrix4() );
 
 		/**
+		 * The current projection, with temporal jitter removed when supplied by the pass.
+		 * @type {UniformNode<mat4>}
+		 */
+		this.currentProjectionMatrix = uniform( new Matrix4() ).setGroup( renderGroup );
+
+		/**
 		 * Uniform node representing the previous projection matrix.
 		 *
 		 * @type {UniformNode<mat4>}
@@ -107,6 +113,7 @@ class VelocityNode extends TempNode {
 		const previousModelMatrix = getPreviousMatrix( object );
 
 		this.previousModelWorldMatrix.value.copy( previousModelMatrix );
+		this.currentProjectionMatrix.value.copy( this.projectionMatrix || camera.projectionMatrix );
 
 		//
 
@@ -161,9 +168,11 @@ class VelocityNode extends TempNode {
 	 * @param {NodeBuilder} builder - A reference to the current node builder.
 	 * @return {Node<vec2>} The motion vector.
 	 */
-	setup( /*builder*/ ) {
+	setup( { camera } ) {
 
-		const projectionMatrix = ( this.projectionMatrix === null ) ? cameraProjectionMatrix : uniform( this.projectionMatrix );
+		const projectionMatrix = camera.isArrayCamera && camera.cameras.length > 0 && this.projectionMatrix === null
+			? cameraProjectionMatrix
+			: this.currentProjectionMatrix;
 
 		const previousModelViewMatrix = this.previousCameraViewMatrix.mul( this.previousModelWorldMatrix );
 

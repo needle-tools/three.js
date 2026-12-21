@@ -35,6 +35,7 @@ import { DoubleSide, BackSide, FrontSide, SRGBColorSpace, NoToneMapping, LinearF
 import { float, vec3, vec4, Fn } from '../../nodes/tsl/TSLCore.js';
 import { reference } from '../../nodes/accessors/ReferenceNode.js';
 import { highpModelNormalViewMatrix, highpModelViewMatrix } from '../../nodes/accessors/ModelNode.js';
+import VelocityNode from '../../nodes/accessors/VelocityNode.js';
 import { context } from '../../nodes/core/ContextNode.js';
 import { error, warn, warnOnce, yieldToMain } from '../../utils.js';
 
@@ -891,9 +892,11 @@ class Renderer {
 	 * @param {Camera} camera - The camera that is used to render the scene.
 	 * @param {?Scene} targetScene - If the first argument is a 3D object, this parameter must represent the scene the 3D object is going to be added.
 	 * @param {onProgressCallback} [onProgress] - Executed while the compilation is in progress.
+	 * @param {number} [renderCallDepth=0] - The nesting depth of the render pass being compiled.
+	 * @param {{resolveMaterial?:(material:Material,object:Object3D)=>Material,onMaterialReady?:(material:Material)=>void,onSubmitted?:()=>void,includeOffscreen?:boolean}} [options] - Optional material resolver and compilation controls.
 	 * @return {Promise} A Promise that resolves when the compile has been finished.
 	 */
-	async compileAsync( scene, camera, targetScene = null, onProgress = null ) {
+	async compileAsync( scene, camera, targetScene = null, onProgress = null, renderCallDepth = 0, options = {} ) {
 
 		if ( this._isDeviceLost === true ) return;
 
@@ -930,13 +933,18 @@ class Renderer {
 		const outputRenderTarget = this._renderTarget || this._outputRenderTarget;
 		const useXRCamera = this.xr.isPresenting === true && this.isOutputTarget;
 		const renderTarget = useFrameBufferTarget ? this._getFrameBufferTarget() : outputRenderTarget;
-		const renderContext = this._renderContexts.get( renderTarget, this._mrt );
+		const renderContext = this._renderContexts.get( renderTarget, this._mrt, renderCallDepth );
 		const activeMipmapLevel = this._activeMipmapLevel;
 
 		const compilationPromises = [];
 
 		this._currentRenderContext = renderContext;
-		this._currentRenderObjectFunction = this.renderObject;
+		this._currentRenderObjectFunction = options.resolveMaterial ? ( ...args ) => {
+
+			args[ 4 ] = options.resolveMaterial( args[ 4 ], args[ 0 ] );
+			this.renderObject( ...args );
+
+		} : this.renderObject;
 
 		this._handleObjectFunction = this._createObjectPipeline;
 
@@ -984,7 +992,7 @@ class Renderer {
 		const renderList = this._renderLists.get( sceneRef, camera, this.lighting );
 		renderList.begin();
 
-		this._projectObject( scene, camera, 0, renderList, renderContext.clippingContext );
+		this._projectObject( scene, camera, 0, renderList, renderContext.clippingContext, options.includeOffscreen === true );
 
 		// include lights from target scene
 		if ( targetScene !== scene ) {
@@ -1052,41 +1060,90 @@ class Renderer {
 		this._handleObjectFunction = previousHandleObjectFunction;
 		this._compilationPromises = previousCompilationPromises;
 
-		// Process compilation work items sequentially to avoid freezing
-		// Yields between objects to keep animation smooth
+		// Asynchronous node construction can overlap live rendering. Restore the
+		// compile target only for synchronous work, never while yielding.
+		const compileTarget = this.getRenderTarget();
+		const compileMRT = this.getMRT();
+		const compileCubeFace = this.getActiveCubeFace();
+		const compileMipLevel = this.getActiveMipmapLevel();
+		const compileOutputTarget = this.getOutputRenderTarget();
+		const withState = callback => {
 
-		const total = compilationPromises.length;
-		let loaded = 0;
+			const target = this.getRenderTarget(), mrt = this.getMRT();
+			const cubeFace = this.getActiveCubeFace(), mipLevel = this.getActiveMipmapLevel();
+			const outputTarget = this.getOutputRenderTarget();
 
-		for ( const item of compilationPromises ) {
+			this.setRenderTarget( compileTarget, compileCubeFace, compileMipLevel );
+			this.setMRT( compileMRT );
+			this.setOutputRenderTarget( compileOutputTarget );
+			try {
 
-			const renderObject = this._objects.get( item.object, item.material, item.scene, item.camera, item.lightsNode, item.renderContext, item.clippingContext, item.passId );
-			renderObject.drawRange = item.object.geometry.drawRange;
-			renderObject.group = item.group;
+				return callback();
 
-			// Use async node building to yield to main thread
-			await this._nodes.getForRenderAsync( renderObject );
+			} finally {
 
-			this._isPreCompiling = true; // note: no awaits are allowed when this flag is true otherwise the state leaks outside of this method
-			this._nodes.updateBefore( renderObject );
-			this._geometries.updateForRender( renderObject );
-			this._nodes.updateForRender( renderObject );
-			this._bindings.updateForRender( renderObject );
-			this._isPreCompiling = false;
-
-			// Wait for pipeline creation
-			const pipelinePromises = [];
-			this._pipelines.getForRender( renderObject, pipelinePromises );
-			if ( pipelinePromises.length > 0 ) {
-
-				await Promise.all( pipelinePromises );
+				this.setRenderTarget( target, cubeFace, mipLevel );
+				this.setMRT( mrt );
+				this.setOutputRenderTarget( outputTarget );
 
 			}
 
-			this._isPreCompiling = true;
-			this._nodes.updateAfter( renderObject );
-			this._isPreCompiling = false;
+		};
 
+		// Build nodes sequentially, but overlap GPU pipeline compilation with a bounded queue.
+		// WebGL deferred link completion keeps the original per-object ordering.
+
+		const total = compilationPromises.length;
+		const maxPending = this.backend.isWebGPUBackend === true ? 4 : 1;
+		const pending = new Set();
+		const materialCounts = new Map();
+		if ( options.onMaterialReady ) {
+
+			for ( const item of compilationPromises ) {
+
+				const material = item.renderObject.material;
+				materialCounts.set( material, ( materialCounts.get( material ) || 0 ) + 1 );
+
+			}
+
+		}
+		let loaded = 0;
+
+		const finishNext = async () => {
+
+			const work = await Promise.race( Array.from( pending, item => item.ready ) );
+			pending.delete( work );
+			if ( work.needsAfter ) {
+
+				this._isPreCompiling = true;
+				try {
+
+					withState( () => this._nodes.updateAfter( work.renderObject ) );
+
+				} finally {
+
+					this._isPreCompiling = false;
+
+				}
+
+			}
+
+			const material = work.renderObject.material;
+			if ( options.onMaterialReady ) {
+
+				const remaining = materialCounts.get( material ) - 1;
+				if ( remaining === 0 ) {
+
+					materialCounts.delete( material );
+					options.onMaterialReady( material );
+
+				} else {
+
+					materialCounts.set( material, remaining );
+
+				}
+
+			}
 			loaded ++;
 
 			if ( onProgress !== null ) {
@@ -1095,10 +1152,58 @@ class Renderer {
 
 			}
 
+		};
+
+		for ( const item of compilationPromises ) {
+
+			const renderObject = item.renderObject;
+			renderObject.drawRange = item.drawRange;
+			renderObject.group = item.group;
+
+			// Use async node building to yield to main thread
+			const builderState = await withState( () => this._nodes.getForRenderAsync( renderObject, item.sceneNodes, withState ) );
+			// Preserve updateBefore/updateAfter ordering for nodes with after-render effects.
+			// Velocity only records the object's current transform, with no dependency on the pipeline.
+			const needsAfter = builderState.updateAfterNodes.some( node => ! ( node instanceof VelocityNode ) );
+			if ( needsAfter ) {
+
+				while ( pending.size > 0 ) await finishNext();
+
+			}
+
+			const pipelinePromises = [];
+			withState( () => {
+
+				this._isPreCompiling = true;
+				try {
+
+					this._nodes.updateBefore( renderObject );
+					this._geometries.updateForRender( renderObject );
+					this._nodes.updateForRender( renderObject );
+					this._bindings.updateForRender( renderObject );
+					if ( ! needsAfter ) this._nodes.updateAfter( renderObject );
+
+				} finally {
+
+					this._isPreCompiling = false;
+
+				}
+
+				this._pipelines.getForRender( renderObject, pipelinePromises );
+
+			} );
+			const work = { renderObject, ready: null, needsAfter };
+			work.ready = Promise.all( pipelinePromises ).then( () => work );
+			pending.add( work );
+			if ( needsAfter || pending.size >= maxPending ) await finishNext();
+
 			// Yield between objects to allow animation frames
 			await yieldToMain();
 
 		}
+
+		if ( options.onSubmitted ) options.onSubmitted();
+		while ( pending.size > 0 ) await finishNext();
 
 	}
 
@@ -3240,7 +3345,7 @@ class Renderer {
 	 * @param {RenderList} renderList - The current render list.
 	 * @param {ClippingContext} clippingContext - The current clipping context.
 	 */
-	_projectObject( object, camera, groupOrder, renderList, clippingContext ) {
+	_projectObject( object, camera, groupOrder, renderList, clippingContext, includeOffscreen = false ) {
 
 		if ( object.visible === false ) return;
 
@@ -3266,7 +3371,7 @@ class Renderer {
 
 				const frustum = camera.isArrayCamera ? _frustumArray : _frustum;
 
-				if ( ! object.frustumCulled || object.intersectsFrustum( frustum ) ) {
+				if ( includeOffscreen || ! object.frustumCulled || object.intersectsFrustum( frustum ) ) {
 
 					if ( this.sortObjects === true ) {
 
@@ -3292,7 +3397,7 @@ class Renderer {
 
 				const frustum = camera.isArrayCamera ? _frustumArray : _frustum;
 
-				if ( ! object.frustumCulled || object.intersectsFrustum( frustum ) ) {
+				if ( includeOffscreen || ! object.frustumCulled || object.intersectsFrustum( frustum ) ) {
 
 					const { geometry, material } = object;
 
@@ -3368,7 +3473,7 @@ class Renderer {
 
 				for ( let i = 0, l = children.length; i < l; i ++ ) {
 
-					this._projectObject( children[ i ], camera, groupOrder, renderList, clippingContext );
+					this._projectObject( children[ i ], camera, groupOrder, renderList, clippingContext, includeOffscreen );
 
 				}
 
@@ -3392,7 +3497,7 @@ class Renderer {
 
 		for ( let i = 0, l = children.length; i < l; i ++ ) {
 
-			this._projectObject( children[ i ], camera, groupOrder, renderList, clippingContext );
+			this._projectObject( children[ i ], camera, groupOrder, renderList, clippingContext, includeOffscreen );
 
 		}
 
@@ -3924,17 +4029,16 @@ class Renderer {
 		// If in async compilation mode, queue the work for sequential execution
 		if ( this._compilationPromises !== null ) {
 
-			// Store work items instead of promises - will be processed sequentially
+			// Capture render state while onBeforeRender hooks and material overrides are active.
+			const renderObject = this._objects.get( object, material, scene, camera, lightsNode, this._currentRenderContext, clippingContext, passId );
 			this._compilationPromises.push( {
-				object,
-				material,
-				scene,
-				camera,
-				lightsNode,
+				renderObject,
+				drawRange: object.geometry.drawRange,
 				group,
-				clippingContext,
-				passId,
-				renderContext: this._currentRenderContext
+				sceneNodes: {
+					environment: this._nodes.getEnvironmentNode( scene ),
+					fog: this._nodes.getFogNode( scene )
+				}
 			} );
 
 			return;
