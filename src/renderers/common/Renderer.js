@@ -1094,8 +1094,10 @@ class Renderer {
 		// WebGL deferred link completion keeps the original per-object ordering.
 
 		const total = compilationPromises.length;
-		const maxPending = this.backend.isWebGPUBackend === true ? 4 : 1;
+		const isWebGPU = this.backend.isWebGPUBackend === true;
+		const maxPending = isWebGPU ? 4 : 1;
 		const pending = new Set();
+		const pendingPipelines = new Map();
 		const materialCounts = new Map();
 		if ( options.onMaterialReady ) {
 
@@ -1109,10 +1111,8 @@ class Renderer {
 		}
 		let loaded = 0;
 
-		const finishNext = async () => {
+		const finishWork = work => {
 
-			const work = await Promise.race( Array.from( pending, item => item.ready ) );
-			pending.delete( work );
 			if ( work.needsAfter ) {
 
 				this._isPreCompiling = true;
@@ -1154,6 +1154,21 @@ class Renderer {
 
 		};
 
+		const finishNext = async () => {
+
+			const work = await Promise.race( Array.from( pending, item => item.ready ) );
+			pending.delete( work );
+			for ( const pipeline of work.pipelinePromises ) {
+
+				const remaining = pendingPipelines.get( pipeline ) - 1;
+				if ( remaining === 0 ) pendingPipelines.delete( pipeline );
+				else pendingPipelines.set( pipeline, remaining );
+
+			}
+			finishWork( work );
+
+		};
+
 		for ( const item of compilationPromises ) {
 
 			const renderObject = item.renderObject;
@@ -1192,10 +1207,21 @@ class Renderer {
 				this._pipelines.getForRender( renderObject, pipelinePromises );
 
 			} );
-			const work = { renderObject, ready: null, needsAfter };
-			work.ready = Promise.all( pipelinePromises ).then( () => work );
-			pending.add( work );
-			if ( needsAfter || pending.size >= maxPending ) await finishNext();
+			const work = { renderObject, pipelinePromises, ready: null, needsAfter };
+			if ( isWebGPU && pipelinePromises.length === 0 ) {
+
+				finishWork( work );
+
+			} else {
+
+				work.ready = Promise.all( pipelinePromises ).then( () => work );
+				pending.add( work );
+				// Several objects can share a pending cached pipeline. Count GPU compilations, not objects.
+				for ( const pipeline of pipelinePromises ) pendingPipelines.set( pipeline, ( pendingPipelines.get( pipeline ) || 0 ) + 1 );
+				if ( needsAfter ) await finishNext();
+				else while ( ( isWebGPU ? pendingPipelines.size : pending.size ) >= maxPending ) await finishNext();
+
+			}
 
 			// Yield between objects to allow animation frames
 			await yieldToMain();
