@@ -1,7 +1,7 @@
 import { ArrayCamera, BoxGeometry, BufferGeometry, CubeUVReflectionMapping, DataTexture, LinearFilter, LinearSRGBColorSpace, Matrix4, Mesh, MeshBasicNodeMaterial, MeshStandardNodeMaterial, PerspectiveCamera, QuadMesh, RenderPipeline, RenderTarget, Scene, Vector4, WebGPURenderer } from '../../../../src/Three.WebGPU.js';
 import { taau } from '../../../../examples/jsm/tsl/display/TAAUNode.js';
 import WGSLNodeBuilder from '../../../../src/renderers/webgpu/nodes/WGSLNodeBuilder.js';
-import { Fn, float, mrt, output, pass, rtt, vec3, vec4, velocity } from '../../../../src/nodes/TSL.js';
+import { Fn, float, mrt, output, pass, rtt, vec3, vec4, velocity, uniform } from '../../../../src/nodes/TSL.js';
 
 QUnit.module( 'WebGPURenderer', () => {
 
@@ -624,6 +624,149 @@ QUnit.module( 'WebGPURenderer', () => {
 		} finally {
 
 			release?.(); device.createRenderPipeline = sync; first.dispose(); second.dispose(); geometry.dispose(); renderer.dispose();
+
+		}
+
+	} );
+
+
+	QUnit.test( 'postprocessing preparation builds nested shader graphs asynchronously', async ( assert ) => {
+
+		if ( ! navigator.gpu || ! await navigator.gpu.requestAdapter() ) {
+
+			assert.true( true, 'WebGPU unavailable.' );
+			return;
+
+		}
+
+		const renderer = new WebGPURenderer();
+		await renderer.init();
+		const target = new RenderTarget( 16, 16 );
+		const material = new MeshBasicNodeMaterial(), quad = new QuadMesh( material );
+		material.fragmentNode = vec4( 0.1, 0.2, 0.3, 1 );
+		const originalBuild = WGSLNodeBuilder.prototype.build;
+		const originalAsync = WGSLNodeBuilder.prototype.buildAsync;
+		let syncBuilds = 0, asyncBuilds = 0;
+		WGSLNodeBuilder.prototype.build = function () { syncBuilds ++; return originalBuild.call( this ); };
+		WGSLNodeBuilder.prototype.buildAsync = function ( state ) { asyncBuilds ++; return originalAsync.call( this, state ); };
+		const offscreen = () => {
+
+			const previous = renderer.getRenderTarget();
+			renderer.setRenderTarget( target );
+			quad.render( renderer );
+			renderer.setRenderTarget( previous );
+
+		};
+		try {
+
+			const compiling = renderer.compileRenderAsync( offscreen );
+			assert.strictEqual( renderer.getRenderTarget(), null, 'The live target is restored while compiling.' );
+			await compiling;
+			assert.true( asyncBuilds > 0, 'Nested shader graphs yield during construction.' );
+			assert.strictEqual( syncBuilds, 0, 'Preparation never builds these graphs synchronously.' );
+			offscreen();
+			assert.strictEqual( syncBuilds, 0, 'The prepared graph is reused on the next draw.' );
+
+		} finally {
+
+			WGSLNodeBuilder.prototype.build = originalBuild;
+			WGSLNodeBuilder.prototype.buildAsync = originalAsync;
+			target.dispose(); material.dispose(); renderer.dispose();
+
+		}
+
+	} );
+
+	QUnit.test( 'postprocessing layout functions retain captured uniforms across graph builds', async ( assert ) => {
+
+		if ( ! navigator.gpu || ! await navigator.gpu.requestAdapter() ) { assert.true( true, 'WebGPU unavailable.' ); return; }
+		const renderer = new WebGPURenderer();
+		await renderer.init();
+		const target = new RenderTarget( 16, 16 );
+		const value = uniform( 0.25 );
+		const fn = Fn( ( [ x ] ) => x.add( value ), { x: 'float', return: 'float' } );
+		const materials = [ new MeshBasicNodeMaterial(), new MeshBasicNodeMaterial() ];
+		materials[ 0 ].fragmentNode = vec4( fn( float( 0.1 ) ) );
+		materials[ 1 ].fragmentNode = vec4( fn( float( 0.2 ) ).mul( 0.5 ) );
+		const quad = new QuadMesh();
+		const device = renderer.backend.device, create = device.createShaderModule.bind( device );
+		const modules = [];
+		device.createShaderModule = descriptor => {
+
+			const module = create( descriptor );
+			modules.push( module.getCompilationInfo() );
+			return module;
+
+		};
+		try {
+
+			for ( const material of materials ) {
+
+				quad.material = material;
+				await renderer.compileRenderAsync( () => {
+
+					renderer.setRenderTarget( target );
+					quad.render( renderer );
+					renderer.setRenderTarget( null );
+
+				} );
+
+			}
+			const errors = ( await Promise.all( modules ) ).flatMap( info => info.messages ).filter( message => message.type === 'error' );
+			assert.strictEqual( errors.length, 0, 'Both shader graphs declare the captured uniforms.' );
+
+		} finally {
+
+			device.createShaderModule = create;
+			for ( const material of materials ) material.dispose();
+			target.dispose(); renderer.dispose();
+
+		}
+
+	} );
+
+	QUnit.test( 'postprocessing preparation preserves a graph built by live rendering while queued', async ( assert ) => {
+
+		if ( ! navigator.gpu || ! await navigator.gpu.requestAdapter() ) { assert.true( true, 'WebGPU unavailable.' ); return; }
+		const renderer = new WebGPURenderer();
+		await renderer.init();
+		const target = new RenderTarget( 16, 16 );
+		const material = new MeshBasicNodeMaterial(), quad = new QuadMesh( material );
+		material.fragmentNode = vec4( 0.1, 0.2, 0.3, 1 );
+		const original = WGSLNodeBuilder.prototype.buildAsync;
+		let release, started, renderObject;
+		const gate = new Promise( resolve => release = resolve );
+		const building = new Promise( resolve => started = resolve );
+		renderer.debug.onNodeBuilderCreated = ( builder, object ) => { renderObject = object; };
+		WGSLNodeBuilder.prototype.buildAsync = async function ( state ) {
+
+			started();
+			await gate;
+			return original.call( this, state );
+
+		};
+		const offscreen = () => {
+
+			renderer.setRenderTarget( target );
+			quad.render( renderer );
+			renderer.setRenderTarget( null );
+
+		};
+		try {
+
+			const preparation = renderer.compileRenderAsync( offscreen );
+			await building;
+			offscreen();
+			const liveState = renderer._nodes.getForRender( renderObject );
+			release();
+			await preparation;
+			assert.true( renderer._nodes.getForRender( renderObject ) === liveState, 'The live graph is preserved when the pending build completes.' );
+
+		} finally {
+
+			release();
+			WGSLNodeBuilder.prototype.buildAsync = original;
+			target.dispose(); material.dispose(); renderer.dispose();
 
 		}
 

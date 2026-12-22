@@ -2102,6 +2102,8 @@ class NodeBuilder {
 
 		}
 
+		if ( this.currentFunctionNode !== null ) this.currentFunctionNode.usesUniforms = true;
+
 		const nodeData = this.getDataFromNode( node, shaderStage, this.globalCache );
 
 		let nodeUniform = nodeData.uniform;
@@ -2548,7 +2550,17 @@ class NodeBuilder {
 
 		}
 
-		let fn = cache.get( shaderNode );
+		// Functions that reference bindings must be generated for each shader stage.
+		const localCaches = this._localFunctionNodeCaches || ( this._localFunctionNodeCaches = new Map() );
+		let localCache = localCaches.get( this.shaderStage );
+		if ( localCache === undefined ) {
+
+			localCache = new WeakMap();
+			localCaches.set( this.shaderStage, localCache );
+
+		}
+
+		let fn = localCache.get( shaderNode ) || cache.get( shaderNode );
 
 		if ( fn === undefined ) {
 
@@ -2563,9 +2575,11 @@ class NodeBuilder {
 
 			this.currentFunctionNode = previous;
 
-			cache.set( shaderNode, fn );
+			( fn.usesUniforms ? localCache : cache ).set( shaderNode, fn );
 
 		}
+
+		if ( fn.usesUniforms && this.currentFunctionNode !== null ) this.currentFunctionNode.usesUniforms = true;
 
 		return fn;
 

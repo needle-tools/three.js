@@ -664,6 +664,8 @@ class Renderer {
 
 		// Pending GPU pipelines requested by nested offscreen renders.
 		this._nestedCompilationPromises = null;
+		this._nestedNodeBuilds = new WeakMap();
+		this._nestedNodeBuildQueue = Promise.resolve();
 
 		/**
 		 * Whether the renderer is currently precompiling a render object in
@@ -4086,6 +4088,13 @@ class Renderer {
 
 		//
 
+		if ( this._nestedCompilationPromises !== null && this.backend.isWebGPUBackend && ! this._nodes.getCachedForRender( renderObject ) ) {
+
+			this._queueNestedRenderObject( renderObject );
+			return;
+
+		}
+
 		const refreshType = this._nodes.needsRefresh( renderObject );
 
 		if ( refreshType === RenderObjectRefreshType.FULL ) {
@@ -4117,6 +4126,129 @@ class Renderer {
 			if ( refreshType !== RenderObjectRefreshType.NONE ) this._nodes.updateAfter( renderObject );
 
 		}
+
+	}
+
+	/**
+	 * Prepares a nested render object without building its shader graph inside the live render pass.
+	 * @private
+	 * @param {RenderObject} renderObject - The nested render object.
+	 */
+	_queueNestedRenderObject( renderObject ) {
+
+		const existing = this._nestedNodeBuilds.get( renderObject );
+		if ( existing ) {
+
+			this._nestedCompilationPromises.push( existing );
+			return;
+
+		}
+
+		const scene = renderObject.scene, material = renderObject.material;
+		const sceneNodes = {
+			environment: this._nodes.getEnvironmentNode( scene ),
+			fog: this._nodes.getFogNode( scene )
+		};
+		const vertexNode = material.vertexNode;
+		const state = {
+			target: this.getRenderTarget(), mrt: this.getMRT(),
+			face: this.getActiveCubeFace(), mip: this.getActiveMipmapLevel(),
+			output: this.getOutputRenderTarget(), canvas: this.getCanvasTarget(),
+			toneMapping: this.toneMapping, colorSpace: this.outputColorSpace, xr: this.xr.enabled,
+			depth: this._callDepth, context: this._currentRenderContext,
+			renderId: this._nodes.nodeFrame.renderId
+		};
+		const withState = callback => {
+
+			const live = {
+				target: this.getRenderTarget(), mrt: this.getMRT(),
+				face: this.getActiveCubeFace(), mip: this.getActiveMipmapLevel(),
+				output: this.getOutputRenderTarget(), canvas: this.getCanvasTarget(),
+				toneMapping: this.toneMapping, colorSpace: this.outputColorSpace, xr: this.xr.enabled,
+				depth: this._callDepth, context: this._currentRenderContext,
+				renderId: this._nodes.nodeFrame.renderId
+			};
+			const liveVertexNode = material.vertexNode;
+			const apply = current => {
+
+				this.setRenderTarget( current.target, current.face, current.mip );
+				this.setMRT( current.mrt );
+				this.setOutputRenderTarget( current.output );
+				if ( this.getCanvasTarget() !== current.canvas ) this.setCanvasTarget( current.canvas );
+				this.toneMapping = current.toneMapping;
+				this.outputColorSpace = current.colorSpace;
+				this.xr.enabled = current.xr;
+				this._callDepth = current.depth;
+				this._currentRenderContext = current.context;
+				this._nodes.nodeFrame.renderId = current.renderId;
+
+			};
+			apply( state );
+			if ( material.isNodeMaterial ) material.vertexNode = vertexNode;
+			try {
+
+				return callback();
+
+			} finally {
+
+				if ( material.isNodeMaterial ) material.vertexNode = liveVertexNode;
+				apply( live );
+
+			}
+
+		};
+
+		const build = this._nestedNodeBuildQueue.then( () => {
+
+			if ( this._nodes.has( renderObject ) ) return withState( () => this._nodes.getForRenderAsync( renderObject, sceneNodes, withState ) );
+
+		} );
+		this._nestedNodeBuildQueue = build.then( () => {}, () => {} );
+
+		const job = build.then( async builderState => {
+
+			if ( ! builderState || ! this._nodes.has( renderObject ) ) return;
+			const promises = [];
+			const prepare = callback => withState( () => {
+
+				const previous = this._nestedCompilationPromises, preCompiling = this._isPreCompiling;
+				this._nestedCompilationPromises = promises;
+				this._isPreCompiling = true;
+				try {
+
+					callback();
+
+				} finally {
+
+					this._nestedCompilationPromises = previous;
+					this._isPreCompiling = preCompiling;
+
+				}
+
+			} );
+			const needsAfter = builderState.updateAfterNodes.some( node => ! ( node instanceof VelocityNode ) );
+			prepare( () => {
+
+				this._nodes.updateBefore( renderObject );
+				this._geometries.updateForRender( renderObject );
+				this._nodes.updateForRender( renderObject );
+				this._bindings.updateForRender( renderObject );
+				if ( ! needsAfter ) this._nodes.updateAfter( renderObject );
+				this._pipelines.getForRender( renderObject, promises );
+
+			} );
+			await Promise.all( promises );
+			if ( needsAfter && this._nodes.has( renderObject ) ) {
+
+				const completed = promises.length;
+				prepare( () => this._nodes.updateAfter( renderObject ) );
+				await Promise.all( promises.slice( completed ) );
+
+			}
+
+		} ).finally( () => this._nestedNodeBuilds.delete( renderObject ) );
+		this._nestedNodeBuilds.set( renderObject, job );
+		this._nestedCompilationPromises.push( job );
 
 	}
 

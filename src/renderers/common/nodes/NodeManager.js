@@ -257,9 +257,16 @@ class NodeManager extends DataMap {
 					return buildNodeBuilder().then( ( nodeBuilder ) => {
 
 						nodeBuilderState = this._createNodeBuilderState( nodeBuilder );
-						nodeBuilderCache.set( cacheKey, nodeBuilderState );
-						nodeBuilderState.usedTimes ++;
-						renderObjectData.nodeBuilderState = nodeBuilderState;
+						if ( this.data.get( renderObject ) === renderObjectData ) {
+
+							const cached = this.getCachedForRender( renderObject );
+							if ( cached !== null ) return cached;
+
+							nodeBuilderCache.set( cacheKey, nodeBuilderState );
+							nodeBuilderState.usedTimes ++;
+							renderObjectData.nodeBuilderState = nodeBuilderState;
+
+						}
 
 						return nodeBuilderState;
 
@@ -331,6 +338,23 @@ class NodeManager extends DataMap {
 		}
 
 		return Promise.resolve( result );
+
+	}
+
+	/**
+	 * Returns a cached render state without building a new shader graph.
+	 * @param {RenderObject} renderObject - The render object.
+	 * @return {?NodeBuilderState} The cached state, if available.
+	 */
+	getCachedForRender( renderObject ) {
+
+		const data = this.get( renderObject );
+		if ( data.nodeBuilderState !== undefined ) return data.nodeBuilderState;
+		const state = this.nodeBuilderCache.get( this.getForRenderCacheKey( renderObject ) );
+		if ( state === undefined ) return null;
+		state.usedTimes ++;
+		data.nodeBuilderState = state;
+		return state;
 
 	}
 
