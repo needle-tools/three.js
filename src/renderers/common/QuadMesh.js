@@ -105,6 +105,36 @@ class QuadMesh extends Mesh {
 	}
 
 	/**
+	 * Prepares the quad and its nested render passes without presenting it.
+	 * @param {Renderer} renderer - The renderer.
+	 * @param {Object} [options] - Optional preparation callbacks.
+	 * @return {Promise} The pending compilation.
+	 */
+	async compileAsync( renderer, options = {} ) {
+
+		if ( ! renderer.initialized ) await renderer.init();
+		const withVertexNode = callback => {
+
+			const previous = this.material.vertexNode;
+			this.material.vertexNode = _vertexNode;
+			try {
+
+				return callback();
+
+			} finally {
+
+				this.material.vertexNode = previous;
+
+			}
+
+		};
+		return withVertexNode( () => renderer.compileAsync( this, _camera, null, null, 0, {
+			...options, compileNested: true, withState: withVertexNode
+		} ) );
+
+	}
+
+	/**
 	 * Renders the quad mesh
 	 *
 	 * @param {Renderer} renderer - The renderer.

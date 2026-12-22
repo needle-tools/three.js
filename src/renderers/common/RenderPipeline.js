@@ -160,6 +160,45 @@ class RenderPipeline {
 	}
 
 	/**
+	 * Compiles the output quad and nested postprocessing passes asynchronously.
+	 * @return {Promise} The pending compilation.
+	 */
+	async compileAsync() {
+
+		const renderer = this.renderer;
+		if ( ! renderer.initialized ) await renderer.init();
+		this._update();
+		const toneMapping = renderer.toneMapping, outputColorSpace = renderer.outputColorSpace;
+		const xrEnabled = renderer.xr.enabled;
+		renderer.toneMapping = NoToneMapping;
+		renderer.outputColorSpace = ColorManagement.workingColorSpace;
+		renderer.xr.enabled = false;
+		try {
+
+			return this._quadMesh.compileAsync( renderer, {
+				beforePrepare: () => {
+
+					for ( const callback of this._contextData.onBeforePipelineCallbacks ) callback();
+
+				},
+				afterPrepare: () => {
+
+					for ( const callback of this._contextData.onAfterPipelineCallbacks ) callback();
+
+				}
+			} );
+
+		} finally {
+
+			renderer.toneMapping = toneMapping;
+			renderer.outputColorSpace = outputColorSpace;
+			renderer.xr.enabled = xrEnabled;
+
+		}
+
+	}
+
+	/**
 	 * Frees internal resources.
 	 */
 	dispose() {

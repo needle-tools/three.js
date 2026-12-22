@@ -159,6 +159,7 @@ class TAAUNode extends TempNode {
 		 * @type {?RenderTarget}
 		 */
 		this._historyRenderTarget = new RenderTarget( 1, 1, { depthBuffer: false, type: HalfFloatType, count: 2 } );
+		this._historyNeedsSeed = true;
 		this._historyRenderTarget.textures[ 0 ].name = 'TAAUNode.history.color';
 		this._historyRenderTarget.textures[ 1 ].name = 'TAAUNode.history.lock';
 
@@ -411,9 +412,9 @@ class TAAUNode extends TempNode {
 
 		//
 
-		const needsRestart =
-			this._historyRenderTarget.width !== outputWidth ||
+		const needsRestart = this._historyNeedsSeed || this._historyRenderTarget.width !== outputWidth ||
 			this._historyRenderTarget.height !== outputHeight;
+		this._historyNeedsSeed = renderer._isPreCompiling === true;
 
 		this.setSize( outputWidth, outputHeight );
 

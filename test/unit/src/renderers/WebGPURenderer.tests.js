@@ -1,6 +1,7 @@
-import { ArrayCamera, BoxGeometry, BufferGeometry, CubeUVReflectionMapping, DataTexture, LinearFilter, Matrix4, Mesh, MeshBasicNodeMaterial, MeshStandardNodeMaterial, PerspectiveCamera, RenderPipeline, Scene, Vector4, WebGPURenderer } from '../../../../src/Three.WebGPU.js';
+import { ArrayCamera, BoxGeometry, BufferGeometry, CubeUVReflectionMapping, DataTexture, LinearFilter, LinearSRGBColorSpace, Matrix4, Mesh, MeshBasicNodeMaterial, MeshStandardNodeMaterial, PerspectiveCamera, QuadMesh, RenderPipeline, RenderTarget, Scene, Vector4, WebGPURenderer } from '../../../../src/Three.WebGPU.js';
+import { taau } from '../../../../examples/jsm/tsl/display/TAAUNode.js';
 import WGSLNodeBuilder from '../../../../src/renderers/webgpu/nodes/WGSLNodeBuilder.js';
-import { Fn, float, mrt, output, pass, vec3, vec4, velocity } from '../../../../src/nodes/TSL.js';
+import { Fn, float, mrt, output, pass, rtt, vec3, vec4, velocity } from '../../../../src/nodes/TSL.js';
 
 QUnit.module( 'WebGPURenderer', () => {
 
@@ -416,6 +417,213 @@ QUnit.module( 'WebGPURenderer', () => {
 			for ( const material of materials ) material.dispose();
 			geometry.dispose();
 			renderer.dispose();
+
+		}
+
+	} );
+
+	QUnit.test( 'postprocessing compilation prepares nested render targets before presentation', async ( assert ) => {
+
+		if ( ! navigator.gpu || ! await navigator.gpu.requestAdapter() ) {
+
+			assert.true( true, 'WebGPU unavailable.' );
+			return;
+
+		}
+
+		const renderer = new WebGPURenderer();
+		renderer.setSize( 32, 32 );
+		await renderer.init();
+		const scene = new Scene(), camera = new PerspectiveCamera(), geometry = new BoxGeometry();
+		camera.position.z = 5;
+		const material = new MeshBasicNodeMaterial();
+		scene.add( new Mesh( geometry, material ) );
+		const scenePass = pass( scene, camera );
+		const intermediate = rtt( scenePass.getTextureNode() );
+		const pipeline = new RenderPipeline( renderer, intermediate );
+		const device = renderer.backend.device;
+		const sync = device.createRenderPipeline.bind( device );
+		const asyncCreate = device.createRenderPipelineAsync.bind( device );
+		let synchronous = 0, asynchronous = 0;
+		device.createRenderPipeline = descriptor => { synchronous ++; return sync( descriptor ); };
+		device.createRenderPipelineAsync = descriptor => { asynchronous ++; return asyncCreate( descriptor ); };
+		try {
+
+			await pipeline.compileAsync();
+			assert.true( asynchronous >= 3, 'Scene, intermediate and presentation pipelines are compiled.' );
+			assert.strictEqual( synchronous, 0, 'Nested render targets are compiled asynchronously too.' );
+			assert.strictEqual( renderer.getRenderTarget(), null, 'Live canvas render target is restored.' );
+			pipeline.render();
+			assert.strictEqual( synchronous, 0, 'Presentation reuses the compiled pipelines.' );
+
+		} finally {
+
+			device.createRenderPipeline = sync;
+			device.createRenderPipelineAsync = asyncCreate;
+			pipeline.dispose(); intermediate.dispose(); scenePass.dispose(); material.dispose(); geometry.dispose(); renderer.dispose();
+
+		}
+
+	} );
+	QUnit.test( 'postprocessing compilation prepares the linear quad and output transform', async ( assert ) => {
+
+		if ( ! navigator.gpu || ! await navigator.gpu.requestAdapter() ) {
+
+			assert.true( true, 'WebGPU unavailable.' );
+			return;
+
+		}
+
+		const renderer = new WebGPURenderer();
+		renderer.setSize( 32, 32 );
+		await renderer.init();
+		const material = new MeshBasicNodeMaterial();
+		material.fragmentNode = vec4( 0.25, 0.5, 0.75, 1 );
+		const quad = new QuadMesh( material );
+		const device = renderer.backend.device, sync = device.createRenderPipeline.bind( device );
+		let synchronous = 0;
+		device.createRenderPipeline = descriptor => { synchronous ++; return sync( descriptor ); };
+		try {
+
+			await quad.compileAsync( renderer );
+			assert.strictEqual( synchronous, 0, 'Compilation uses asynchronous pipelines.' );
+			quad.render( renderer );
+			assert.strictEqual( synchronous, 0, 'The output color transform was precompiled too.' );
+
+		} finally {
+
+			device.createRenderPipeline = sync; material.dispose(); renderer.dispose();
+
+		}
+
+	} );
+	QUnit.test( 'postprocessing preparation asynchronously compiles explicit offscreen draws', async ( assert ) => {
+
+		if ( ! navigator.gpu || ! await navigator.gpu.requestAdapter() ) {
+
+			assert.true( true, 'WebGPU unavailable.' );
+			return;
+
+		}
+
+		const renderer = new WebGPURenderer();
+		await renderer.init();
+		const target = new RenderTarget( 16, 16 );
+		const material = new MeshBasicNodeMaterial(), quad = new QuadMesh( material );
+		const device = renderer.backend.device, sync = device.createRenderPipeline.bind( device );
+		let synchronous = 0;
+		device.createRenderPipeline = descriptor => { synchronous ++; return sync( descriptor ); };
+		const offscreen = () => {
+
+			renderer.setRenderTarget( target );
+			quad.render( renderer );
+			renderer.setRenderTarget( null );
+
+		};
+		try {
+
+			const pending = renderer.compileRenderAsync( offscreen );
+			assert.strictEqual( renderer.getRenderTarget(), null, 'The presentation target is available during GPU compilation.' );
+			assert.true( await pending > 0, 'The preparation reports newly queued pipelines.' );
+			assert.strictEqual( await renderer.compileRenderAsync( offscreen ), 0, 'A second pass can read the prepared inputs without recompiling.' );
+			assert.strictEqual( synchronous, 0, 'Offscreen pipelines are compiled asynchronously.' );
+			offscreen();
+			assert.strictEqual( synchronous, 0, 'The next offscreen draw reuses the pipeline.' );
+
+		} finally {
+
+			device.createRenderPipeline = sync; target.dispose(); material.dispose(); renderer.dispose();
+
+		}
+
+	} );
+	QUnit.test( 'postprocessing preparation leaves temporal history ready for reseeding', async ( assert ) => {
+
+		if ( ! navigator.gpu || ! await navigator.gpu.requestAdapter() ) {
+
+			assert.true( true, 'WebGPU unavailable.' );
+			return;
+
+		}
+
+		const renderer = new WebGPURenderer();
+		renderer.setSize( 32, 32 );
+		await renderer.init();
+		const scene = new Scene(), camera = new PerspectiveCamera(), geometry = new BoxGeometry();
+		camera.position.z = 5;
+		const material = new MeshBasicNodeMaterial();
+		scene.add( new Mesh( geometry, material ) );
+		const scenePass = pass( scene, camera, { samples: 0 } );
+		scenePass.setMRT( mrt( { output, velocity } ) );
+		const temporal = taau( scenePass.getTextureNode(), scenePass.getTextureNode( 'depth' ), scenePass.getTextureNode( 'velocity' ), camera );
+		const pipeline = new RenderPipeline( renderer, temporal );
+		let seedPrepared = false, seedDrawn = false;
+		const device = renderer.backend.device, create = device.createRenderPipelineAsync.bind( device );
+		const draw = renderer.backend.draw.bind( renderer.backend );
+		device.createRenderPipelineAsync = descriptor => {
+
+			if ( descriptor.label.includes( 'TAAU.seed' ) ) seedPrepared = true;
+			return create( descriptor );
+
+		};
+		renderer.backend.draw = ( object, info ) => {
+
+			if ( object.material.name === 'TAAU.seed' ) seedDrawn = true;
+			return draw( object, info );
+
+		};
+		try {
+
+			await pipeline.compileAsync();
+			assert.true( seedPrepared, 'The seed pipeline was prepared.' );
+			assert.true( camera.view === null || camera.view.enabled === false, 'The visible preview camera is not left jittered.' );
+			seedDrawn = false;
+			renderer._nodes.nodeFrame.update();
+			pipeline.render();
+			assert.true( seedDrawn, 'The first presented frame seeds actual history.' );
+
+		} finally {
+
+			device.createRenderPipelineAsync = create; renderer.backend.draw = draw; temporal.dispose(); pipeline.dispose(); scenePass.dispose(); material.dispose(); geometry.dispose(); renderer.dispose();
+
+		}
+
+	} );
+
+	QUnit.test( 'postprocessing preparation retains identical pipelines across temporary render object disposal', async ( assert ) => {
+
+		if ( ! navigator.gpu || ! await navigator.gpu.requestAdapter() ) {
+
+			assert.true( true, 'WebGPU unavailable.' );
+			return;
+
+		}
+
+		const renderer = new WebGPURenderer();
+		renderer.outputColorSpace = LinearSRGBColorSpace;
+		await renderer.init();
+		const scene = new Scene(), camera = new PerspectiveCamera(), geometry = new BoxGeometry();
+		camera.position.z = 5;
+		const first = new MeshBasicNodeMaterial(), second = new MeshBasicNodeMaterial();
+		const mesh = new Mesh( geometry, first ); scene.add( mesh );
+		const device = renderer.backend.device, sync = device.createRenderPipeline.bind( device );
+		let synchronous = 0, release;
+		device.createRenderPipeline = descriptor => { synchronous ++; return sync( descriptor ); };
+		try {
+
+			release = renderer.retainPipelineCache();
+			await renderer.compileAsync( scene, camera );
+			first.dispose();
+			mesh.material = second;
+			renderer.render( scene, camera );
+			assert.strictEqual( synchronous, 0, 'Identical pipelines survive temporary object disposal during startup.' );
+			second.dispose();
+			release();
+			assert.strictEqual( renderer._pipelines.caches.size, 0, 'Unused pipelines are released when startup finishes.' );
+
+		} finally {
+
+			release?.(); device.createRenderPipeline = sync; first.dispose(); second.dispose(); geometry.dispose(); renderer.dispose();
 
 		}
 

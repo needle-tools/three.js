@@ -662,6 +662,9 @@ class Renderer {
 		 */
 		this._compilationPromises = null;
 
+		// Pending GPU pipelines requested by nested offscreen renders.
+		this._nestedCompilationPromises = null;
+
 		/**
 		 * Whether the renderer is currently precompiling a render object in
 		 * `compileAsync()`.
@@ -893,7 +896,7 @@ class Renderer {
 	 * @param {?Scene} targetScene - If the first argument is a 3D object, this parameter must represent the scene the 3D object is going to be added.
 	 * @param {onProgressCallback} [onProgress] - Executed while the compilation is in progress.
 	 * @param {number} [renderCallDepth=0] - The nesting depth of the render pass being compiled.
-	 * @param {{resolveMaterial?:(material:Material,object:Object3D)=>Material,onMaterialReady?:(material:Material)=>void,onSubmitted?:()=>void,includeOffscreen?:boolean}} [options] - Optional material resolver and compilation controls.
+	 * @param {{resolveMaterial?:(material:Material,object:Object3D)=>Material,onMaterialReady?:(material:Material)=>void,onSubmitted?:()=>void,includeOffscreen?:boolean,compileNested?:boolean,skipFrameBufferTarget?:boolean,withState?:Function,beforePrepare?:Function,afterPrepare?:Function}} [options] - Optional material resolver and compilation controls.
 	 * @return {Promise} A Promise that resolves when the compile has been finished.
 	 */
 	async compileAsync( scene, camera, targetScene = null, onProgress = null, renderCallDepth = 0, options = {} ) {
@@ -929,7 +932,7 @@ class Renderer {
 		const sceneRef = ( scene.isScene === true ) ? scene : ( targetScene.isScene === true ) ? targetScene : _scene;
 
 		// Match render()'s logic: use frameBufferTarget when needsFrameBufferTarget is true
-		const useFrameBufferTarget = this.needsFrameBufferTarget && this._renderTarget === null;
+		const useFrameBufferTarget = options.skipFrameBufferTarget !== true && this.needsFrameBufferTarget && this._renderTarget === null;
 		const outputRenderTarget = this._renderTarget || this._outputRenderTarget;
 		const useXRCamera = this.xr.isPresenting === true && this.isOutputTarget;
 		const renderTarget = useFrameBufferTarget ? this._getFrameBufferTarget() : outputRenderTarget;
@@ -1062,29 +1065,47 @@ class Renderer {
 
 		// Asynchronous node construction can overlap live rendering. Restore the
 		// compile target only for synchronous work, never while yielding.
-		const compileTarget = this.getRenderTarget();
+		const compileTarget = options.compileNested ? renderTarget : this.getRenderTarget();
 		const compileMRT = this.getMRT();
 		const compileCubeFace = this.getActiveCubeFace();
 		const compileMipLevel = this.getActiveMipmapLevel();
 		const compileOutputTarget = this.getOutputRenderTarget();
+		const compileToneMapping = this.toneMapping, compileColorSpace = this.outputColorSpace, compileXR = this.xr.enabled;
 		const withState = callback => {
 
 			const target = this.getRenderTarget(), mrt = this.getMRT();
 			const cubeFace = this.getActiveCubeFace(), mipLevel = this.getActiveMipmapLevel();
 			const outputTarget = this.getOutputRenderTarget();
+			const toneMapping = this.toneMapping, colorSpace = this.outputColorSpace, xrEnabled = this.xr.enabled;
+			const callDepth = this._callDepth, context = this._currentRenderContext;
 
 			this.setRenderTarget( compileTarget, compileCubeFace, compileMipLevel );
 			this.setMRT( compileMRT );
 			this.setOutputRenderTarget( compileOutputTarget );
+			this.toneMapping = compileToneMapping;
+			this.outputColorSpace = compileColorSpace;
+			this.xr.enabled = compileXR;
+			if ( options.compileNested ) {
+
+				this._callDepth = renderCallDepth;
+				this._currentRenderContext = renderContext;
+				renderContext.fullscreenPass = scene.isQuadMesh === true;
+
+			}
 			try {
 
-				return callback();
+				return options.withState ? options.withState( callback ) : callback();
 
 			} finally {
 
 				this.setRenderTarget( target, cubeFace, mipLevel );
 				this.setMRT( mrt );
 				this.setOutputRenderTarget( outputTarget );
+				this.toneMapping = toneMapping;
+				this.outputColorSpace = colorSpace;
+				this.xr.enabled = xrEnabled;
+				this._callDepth = callDepth;
+				this._currentRenderContext = context;
 
 			}
 
@@ -1190,8 +1211,11 @@ class Renderer {
 			withState( () => {
 
 				this._isPreCompiling = true;
+				const previousNested = this._nestedCompilationPromises;
+				if ( options.compileNested ) this._nestedCompilationPromises = pipelinePromises;
 				try {
 
+					if ( options.beforePrepare ) options.beforePrepare();
 					this._nodes.updateBefore( renderObject );
 					this._geometries.updateForRender( renderObject );
 					this._nodes.updateForRender( renderObject );
@@ -1201,6 +1225,8 @@ class Renderer {
 				} finally {
 
 					this._isPreCompiling = false;
+					this._nestedCompilationPromises = previousNested;
+					if ( options.afterPrepare ) options.afterPrepare();
 
 				}
 
@@ -1230,6 +1256,56 @@ class Renderer {
 
 		if ( options.onSubmitted ) options.onSubmitted();
 		while ( pending.size > 0 ) await finishNext();
+
+		if ( options.compileNested && useFrameBufferTarget ) {
+
+			await withState( () => {
+
+				this.setRenderTarget( outputRenderTarget );
+				const quad = this._getOutputQuad( renderTarget );
+				return this.compileAsync( quad, quad.camera, null, null, renderCallDepth, { compileNested: true, skipFrameBufferTarget: true } );
+
+			} );
+
+		}
+
+	}
+
+	/**
+	 * Keeps compiled pipelines available across temporary render-object replacements.
+	 * @return {Function} Release the retained cache after startup preparation.
+	 */
+	retainPipelineCache() {
+
+		return this._pipelines.retainCache();
+
+	}
+
+	/**
+	 * Queues the GPU pipelines used by an offscreen render callback asynchronously.
+	 * @param {Function} render - Synchronous draws that do not present to the canvas.
+	 * @return {Promise<number>} The number of distinct pending pipelines that were compiled.
+	 */
+	async compileRenderAsync( render ) {
+
+		if ( ! this._initialized ) await this.init();
+		const previous = this._nestedCompilationPromises;
+		const preCompiling = this._isPreCompiling;
+		const promises = [];
+		this._nestedCompilationPromises = promises;
+		this._isPreCompiling = true;
+		try {
+
+			render();
+
+		} finally {
+
+			this._nestedCompilationPromises = previous;
+			this._isPreCompiling = preCompiling;
+
+		}
+		await Promise.all( promises );
+		return new Set( promises ).size;
 
 	}
 
@@ -2082,12 +2158,13 @@ class Renderer {
 	}
 
 	/**
-	 * The output pass performs tone mapping and color space conversion.
+	 * Returns the cached quad for tone mapping and color space conversion.
 	 *
 	 * @private
 	 * @param {RenderTarget} renderTarget - The current render target.
+	 * @return {QuadMesh} The output conversion quad.
 	 */
-	_renderOutput( renderTarget ) {
+	_getOutputQuad( renderTarget ) {
 
 		const cacheKey = this._nodes.getOutputCacheKey();
 
@@ -2138,6 +2215,13 @@ class Renderer {
 
 		}
 
+		return quad;
+
+	}
+
+	_renderOutput( renderTarget ) {
+
+		const quad = this._getOutputQuad( renderTarget );
 		// a clear operation clears the intermediate renderTarget texture, but should not update the screen canvas.
 
 		const currentAutoClear = this.autoClear;
@@ -4022,7 +4106,7 @@ class Renderer {
 
 		}
 
-		this._pipelines.updateForRender( renderObject );
+		this._pipelines.getForRender( renderObject, this._nestedCompilationPromises );
 
 		//
 

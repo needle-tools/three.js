@@ -144,6 +144,7 @@ class TRAANode extends TempNode {
 		 * @type {?RenderTarget}
 		 */
 		this._historyRenderTarget = new RenderTarget( 1, 1, { depthBuffer: false, type: HalfFloatType, depthTexture: new DepthTexture() } );
+		this._historyNeedsSeed = true;
 		this._historyRenderTarget.texture.name = 'TRAANode.history';
 
 		/**
@@ -381,7 +382,8 @@ class TRAANode extends TempNode {
 
 		//
 
-		const needsRestart = this._historyRenderTarget.width !== width || this._historyRenderTarget.height !== height;
+		const needsRestart = this._historyNeedsSeed || this._historyRenderTarget.width !== width || this._historyRenderTarget.height !== height;
+		this._historyNeedsSeed = renderer._isPreCompiling === true;
 		this.setSize( width, height );
 
 		// every time when the dimensions change we need fresh history data

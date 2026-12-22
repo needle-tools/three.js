@@ -582,6 +582,7 @@ class TemporalReprojectNode extends TempNode {
 		this.flickerSuppression = uniform( 1 );
 
 		this._historyRenderTarget = new RenderTarget( 1, 1, { depthBuffer: false, type: HalfFloatType, depthTexture: new DepthTexture() } );
+		this._historyNeedsSeed = true;
 		this._historyRenderTarget.texture.name = 'TemporalReprojectNode.history';
 		this._historyTextureNode = texture( this._historyRenderTarget.texture );
 
@@ -660,7 +661,8 @@ class TemporalReprojectNode extends TempNode {
 
 		_rendererState = RendererUtils.resetRendererState( renderer, _rendererState );
 
-		const needsRestart = this._historyRenderTarget.width !== width || this._historyRenderTarget.height !== height;
+		const needsRestart = this._historyNeedsSeed || this._historyRenderTarget.width !== width || this._historyRenderTarget.height !== height;
+		this._historyNeedsSeed = renderer._isPreCompiling === true;
 		this.setSize( width, height );
 
 		let historySwappedForRestart = false;

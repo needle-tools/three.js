@@ -67,6 +67,8 @@ class Pipelines extends DataMap {
 		 */
 		this.pendingRenderPipelines = new WeakMap();
 
+		this._cacheRetainers = 0;
+
 		/**
 		 * This dictionary maintains for each shader stage type (vertex,
 		 * fragment and compute) the programmable stage objects which
@@ -458,6 +460,38 @@ class Pipelines extends DataMap {
 	}
 
 	/**
+	 * Retains unused compiled pipelines during render-path preparation.
+	 * @return {Function} Releases the retained cache when preparation ends.
+	 */
+	retainCache() {
+
+		this._cacheRetainers ++;
+		let released = false;
+		return () => {
+
+			if ( released ) return;
+			released = true;
+			if ( -- this._cacheRetainers > 0 ) return;
+			for ( const pipeline of this.caches.values() ) {
+
+				if ( pipeline.usedTimes === 0 ) this._releasePipeline( pipeline );
+
+			}
+			for ( const programs of Object.values( this.programs ) ) {
+
+				for ( const program of programs.values() ) {
+
+					if ( program.usedTimes === 0 ) this._releaseProgram( program );
+
+				}
+
+			}
+
+		};
+
+	}
+
+	/**
 	 * Releases the given pipeline.
 	 *
 	 * @private
@@ -465,7 +499,7 @@ class Pipelines extends DataMap {
 	 */
 	_releasePipeline( pipeline ) {
 
-		this.caches.delete( pipeline.cacheKey );
+		if ( this._cacheRetainers === 0 ) this.caches.delete( pipeline.cacheKey );
 
 	}
 
@@ -477,6 +511,7 @@ class Pipelines extends DataMap {
 	 */
 	_releaseProgram( program ) {
 
+		if ( this._cacheRetainers > 0 ) return;
 		const code = program.code;
 		const stage = program.stage;
 
